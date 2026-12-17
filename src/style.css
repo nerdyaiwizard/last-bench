@@ -1,0 +1,188 @@
+:root {
+  --chalk: #e8e2c8;
+  --board: #234536;
+  --board-dark: #10241c;
+  --teak: #a56a32;
+  --ink: #8fd0ff;
+  --ballpoint: #2a62c4;
+  --ko: #f3efe4;
+  --danger: #e23b2e;
+  font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app,
+#stage {
+  margin: 0;
+  height: 100%;
+  background: #0c1612;
+  color: var(--chalk);
+  overflow: hidden;
+}
+
+#stage {
+  position: relative;
+  display: grid;
+}
+
+#desk {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+#overlay:empty {
+  display: none;
+}
+
+.panel {
+  pointer-events: auto;
+  width: min(720px, 100%);
+  max-height: 92vh;
+  overflow: auto;
+  background: linear-gradient(180deg, #2c5744, #1a3329);
+  border: 8px solid #d9c48a;
+  box-shadow: 0 24px 60px #000a, inset 0 0 40px #0004;
+  padding: 22px 24px 28px;
+  border-radius: 4px;
+}
+
+.chalk {
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-size: 12px;
+  color: #c5dcc8;
+  margin: 0 0 8px;
+}
+
+h1 {
+  font-family: Impact, Haettenschweiler, sans-serif;
+  font-size: clamp(42px, 8vw, 72px);
+  margin: 0 0 8px;
+  color: var(--ko);
+  text-shadow: 3px 4px 0 #111;
+}
+
+h2,
+h3 {
+  margin: 12px 0 8px;
+}
+
+.tag,
+.hint {
+  color: #cfe3d4;
+  line-height: 1.45;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0;
+}
+
+button,
+select {
+  font: inherit;
+  cursor: pointer;
+  border: 2px solid #ead9a8;
+  background: #12352a;
+  color: var(--chalk);
+  padding: 10px 14px;
+  border-radius: 2px;
+}
+
+button.go,
+.col button {
+  font-size: 18px;
+  padding: 12px 16px;
+  background: #1e4d3a;
+}
+
+button:hover,
+button.on {
+  background: #2a62c4;
+  border-color: #8fd0ff;
+}
+
+.pens {
+  display: grid;
+  gap: 8px;
+}
+
+.pen {
+  text-align: left;
+  display: grid;
+  gap: 2px;
+}
+
+.pen span,
+.pen em {
+  font-size: 12px;
+  color: #b7cfc0;
+  font-style: normal;
+}
+
+.mods {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mods label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+}
+
+.touch {
+  position: absolute;
+  right: 10px;
+  bottom: 28px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 46%;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.touch button {
+  pointer-events: auto;
+  min-height: 44px;
+  background: #12352acc;
+}
+
+#rotate {
+  display: none;
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  place-items: center;
+  background: #0c1612;
+  font-size: 22px;
+  padding: 24px;
+  text-align: center;
+}
+
+@media (orientation: portrait) and (max-width: 820px) {
+  #rotate {
+    display: grid;
+  }
+}
