@@ -5,9 +5,25 @@ import {
   parseShot,
   snapAim,
   snapYaw,
+  type AimPrecision,
   type ShotCommand,
 } from "./input/command.ts";
-import { defaultAimDeg, KEY_HELP, powerNotch, SCROLL_KEYS } from "./input/keys.ts";
+import {
+  AIM_START,
+  aimStep,
+  CHARGE_PER_SEC,
+  CHARGE_START,
+  GRAB_R,
+  pullFromPointer,
+  softAim,
+} from "./input/feel.ts";
+import {
+  CONTACT_PRESETS,
+  defaultAimDeg,
+  KEY_HELP,
+  powerNotch,
+  SCROLL_KEYS,
+} from "./input/keys.ts";
 import {
   addYaw,
   canAct,
@@ -47,11 +63,12 @@ export class Game {
   private cam: Cam = { ox: 0, oy: 0, s: 1, seat: 0 };
   private seatTarget = 0;
   private keys = new Set<string>();
-  private fine = false;
   private contactT = 0.5;
   private aim: AimPreview | null = null;
   private dragging = false;
   private aiming = false;
+  private charging = false;
+  private assist = true;
   private pointerId: number | null = null;
   private botWait = 0;
   private acc = 0;
@@ -84,28 +101,46 @@ export class Game {
     };
   }
 
+  private precision(): AimPrecision {
+    if (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight")) return "ultra";
+    if (this.keys.has("ControlLeft") || this.keys.has("ControlRight")) return "coarse";
+    return "fine";
+  }
+
+  private assistOn(): boolean {
+    return this.assist && this.precision() !== "ultra";
+  }
+
   private bind(): void {
     window.addEventListener("keydown", (e) => {
       this.audio.resume();
       this.keys.add(e.code);
       if (SCROLL_KEYS.has(e.code)) e.preventDefault();
-      if (e.code === "ShiftLeft" || e.code === "ShiftRight") this.fine = true;
       if (this.screen !== "play" || !this.match) return;
       this.onKey(e);
     });
     window.addEventListener("keyup", (e) => {
       this.keys.delete(e.code);
-      if (e.code === "ShiftLeft" || e.code === "ShiftRight") this.fine = false;
+      if (e.code === "Space" && this.charging) {
+        this.charging = false;
+        this.releaseFlick();
+      }
     });
     this.canvas.addEventListener("wheel", (e) => {
-      if (!this.match || this.screen !== "play") return;
+      if (!this.match || this.screen !== "play" || !canAct(this.match)) return;
       e.preventDefault();
-      addYaw(this.match, e.deltaY > 0 ? 1 : -1);
+      const prec = this.precision();
+      if (this.match.phase === "aim" && this.aim && !e.shiftKey) {
+        this.aim.power = Math.max(0.05, Math.min(1, this.aim.power + (e.deltaY > 0 ? -0.04 : 0.04)));
+        return;
+      }
+      addYaw(this.match, e.deltaY > 0 ? aimStep(prec === "ultra", prec === "coarse") : -aimStep(prec === "ultra", prec === "coarse"));
     }, { passive: false });
     this.canvas.addEventListener("pointerdown", (e) => this.onDown(e));
     this.canvas.addEventListener("pointermove", (e) => this.onMove(e));
     this.canvas.addEventListener("pointerup", (e) => this.onUp(e));
     this.canvas.addEventListener("pointercancel", (e) => this.onUp(e));
+    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("resize", () => this.resize());
     this.resize();
   }
@@ -118,12 +153,19 @@ export class Game {
       return;
     }
     if (!this.match.fighters[this.match.turn].human || !canAct(this.match)) return;
-    const step = this.fine ? 0.25 : 1;
+    const prec = this.precision();
+    const step = aimStep(prec === "ultra", prec === "coarse");
     if (e.code === "KeyQ") addYaw(this.match, -step);
     if (e.code === "KeyE") addYaw(this.match, step);
-    if (e.code === "BracketLeft") this.contactT = clampContact(this.contactT - 0.05);
-    if (e.code === "BracketRight") this.contactT = clampContact(this.contactT + 0.05);
+    if (e.code === "BracketLeft") this.contactT = clampContact(this.contactT - 0.04);
+    if (e.code === "BracketRight") this.contactT = clampContact(this.contactT + 0.04);
+    const preset = CONTACT_PRESETS[e.code];
+    if (preset !== undefined) this.contactT = preset;
     if (this.aim) this.aim.contactT = this.contactT;
+    if (e.code === "KeyV") {
+      this.assist = !this.assist;
+      this.audio.tick();
+    }
     const notch = powerNotch(e.key);
     if (notch !== null) {
       this.enterAim();
@@ -135,13 +177,14 @@ export class Game {
       return;
     }
     if (e.code === "Enter") {
-      if (this.match.phase === "aim") this.releaseFlick();
+      if (this.match.phase === "aim" && this.aim) this.releaseFlick();
       else this.enterAim();
       return;
     }
     if (e.code === "Space") {
-      if (this.match.phase === "aim" && this.aim) this.releaseFlick();
-      else this.enterAim();
+      this.enterAim();
+      this.charging = true;
+      if (this.aim && this.aim.power < CHARGE_START) this.aim.power = CHARGE_START;
       return;
     }
     if (e.code === "Escape") this.cancelAim();
@@ -152,10 +195,11 @@ export class Game {
     this.match.phase = "aim";
     const me = livePen(this.match);
     const them = this.match.world.pens[this.match.turn === 0 ? 1 : 0];
-    const aimDeg = this.aim?.aimDeg ?? defaultAimDeg(me, them, this.contactT, this.fine);
+    const raw = this.aim?.aimDeg ?? defaultAimDeg(me, them, this.contactT, this.precision());
+    const toward = defaultAimDeg(me, them, this.contactT, "fine");
     this.aim = {
-      aimDeg,
-      power: this.aim?.power ?? 0.45,
+      aimDeg: softAim(raw, toward, this.assistOn()),
+      power: this.aim?.power ?? 0.4,
       contactT: this.contactT,
     };
   }
@@ -164,6 +208,7 @@ export class Game {
     if (!this.match) return;
     if (this.match.phase === "aim") this.match.phase = "place";
     this.aim = null;
+    this.charging = false;
   }
 
   private resize(): void {
@@ -187,13 +232,29 @@ export class Game {
       return;
     }
     if (this.match.phase !== "place" && this.match.phase !== "aim") return;
+    if (e.button === 2) {
+      e.preventDefault();
+      this.cancelAim();
+      return;
+    }
     const p = this.cssPoint(e);
     const world = toWorld(this.cam, p, this.match.world.desk.w, this.match.world.desk.d);
     const pen = livePen(this.match);
     const grab = contactPoint(pen, this.contactT);
-    const dx = world.x - grab.x;
-    const dy = world.y - grab.y;
-    if (dx * dx + dy * dy > 8 * 8 && (world.x - pen.pos.x) ** 2 + (world.y - pen.pos.y) ** 2 > 10 * 10) return;
+    const nearGrab = (world.x - grab.x) ** 2 + (world.y - grab.y) ** 2 <= GRAB_R * GRAB_R;
+    const nearPen = (world.x - pen.pos.x) ** 2 + (world.y - pen.pos.y) ** 2 <= GRAB_R * GRAB_R;
+    if (!nearGrab && !nearPen) {
+      // Click desk: lock aim toward that point. Hold Space to charge, or pull the pen to set power.
+      this.enterAim();
+      if (this.aim) {
+        const back = { x: grab.x - world.x, y: grab.y - world.y };
+        const toward = defaultAimDeg(pen, this.match.world.pens[this.match.turn === 0 ? 1 : 0], this.contactT, "fine");
+        const raw = wrapDeg(radToDeg(Math.atan2(back.y, back.x)));
+        this.aim.aimDeg = softAim(snapAim(raw, this.precision()), toward, this.assistOn());
+        this.aim.power = Math.max(this.aim.power, 0.3);
+      }
+      return;
+    }
     this.dragging = true;
     this.aiming = false;
     this.pointerId = e.pointerId;
@@ -209,7 +270,7 @@ export class Game {
     if (!this.aiming) {
       const grab = contactPoint(pen, this.contactT);
       const d = Math.hypot(world.x - grab.x, world.y - grab.y);
-      if (d > 2.4) {
+      if (d > AIM_START) {
         this.aiming = true;
         this.match.phase = "aim";
       } else {
@@ -219,8 +280,11 @@ export class Game {
     }
     const grab = contactPoint(pen, this.contactT);
     const back = { x: grab.x - world.x, y: grab.y - world.y };
-    const aimDeg = snapAim(wrapDeg(radToDeg(Math.atan2(back.y, back.x))), this.fine);
-    const power = Math.min(1, Math.hypot(back.x, back.y) / 22);
+    const them = this.match.world.pens[this.match.turn === 0 ? 1 : 0];
+    const toward = defaultAimDeg(pen, them, this.contactT, "fine");
+    const raw = snapAim(wrapDeg(radToDeg(Math.atan2(back.y, back.x))), this.precision());
+    const aimDeg = softAim(raw, toward, this.assistOn());
+    const power = pullFromPointer(Math.hypot(back.x, back.y));
     this.aim = { aimDeg, power, contactT: this.contactT };
   }
 
@@ -234,16 +298,21 @@ export class Game {
 
   private releaseFlick(): void {
     if (!this.match || !this.aim) return;
+    if (this.aim.power < 0.04) {
+      this.charging = false;
+      return;
+    }
     const pen = livePen(this.match);
     const cmd: ShotCommand = parseShot({
       place: { x: pen.pos.x, y: pen.pos.y },
-      yawDeg: snapYaw(radToDeg(pen.angle), this.fine),
+      yawDeg: snapYaw(radToDeg(pen.angle), this.precision()),
       contactT: this.contactT,
       aimDeg: this.aim.aimDeg,
       power: this.aim.power,
     });
     fire(this.match, cmd);
     this.aim = null;
+    this.charging = false;
     this.audio.clack(false);
   }
 
@@ -265,13 +334,14 @@ export class Game {
     this.cam.seat += (this.seatTarget - this.cam.seat) * 0.08;
 
     if (this.match.fighters[this.match.turn].human && canAct(this.match)) {
-      const step = (this.fine ? 0.8 : 2.4) * dt * 60;
-      if (this.keys.has("KeyW")) nudgePlace(this.match, 0, -step);
-      if (this.keys.has("KeyS")) nudgePlace(this.match, 0, step);
-      if (this.keys.has("KeyA")) nudgePlace(this.match, -step, 0);
-      if (this.keys.has("KeyD")) nudgePlace(this.match, step, 0);
-      const aimStep = this.fine ? 0.25 : 1;
-      const powerStep = (this.fine ? 0.12 : 0.35) * dt;
+      const prec = this.precision();
+      const placeStep = (prec === "ultra" ? 0.7 : prec === "coarse" ? 3.2 : 1.6) * dt * 60;
+      if (this.keys.has("KeyW")) nudgePlace(this.match, 0, -placeStep);
+      if (this.keys.has("KeyS")) nudgePlace(this.match, 0, placeStep);
+      if (this.keys.has("KeyA")) nudgePlace(this.match, -placeStep, 0);
+      if (this.keys.has("KeyD")) nudgePlace(this.match, placeStep, 0);
+      const aStep = aimStep(prec === "ultra", prec === "coarse");
+      const powerStep = (prec === "ultra" ? 0.18 : prec === "coarse" ? 0.55 : 0.32) * dt;
       if (
         this.keys.has("ArrowLeft") ||
         this.keys.has("ArrowRight") ||
@@ -280,9 +350,20 @@ export class Game {
       ) {
         this.enterAim();
       }
+      if (this.charging) {
+        this.enterAim();
+        if (this.aim) this.aim.power = Math.min(1, this.aim.power + CHARGE_PER_SEC * dt);
+      }
       if (this.aim) {
-        if (this.keys.has("ArrowLeft")) this.aim.aimDeg = snapAim(this.aim.aimDeg - aimStep, this.fine);
-        if (this.keys.has("ArrowRight")) this.aim.aimDeg = snapAim(this.aim.aimDeg + aimStep, this.fine);
+        const me = livePen(this.match);
+        const them = this.match.world.pens[this.match.turn === 0 ? 1 : 0];
+        const toward = defaultAimDeg(me, them, this.contactT, "fine");
+        if (this.keys.has("ArrowLeft")) {
+          this.aim.aimDeg = softAim(snapAim(this.aim.aimDeg - aStep, prec), toward, this.assistOn());
+        }
+        if (this.keys.has("ArrowRight")) {
+          this.aim.aimDeg = softAim(snapAim(this.aim.aimDeg + aStep, prec), toward, this.assistOn());
+        }
         if (this.keys.has("ArrowUp") || this.keys.has("Equal") || this.keys.has("NumpadAdd")) {
           this.aim.power = Math.min(1, this.aim.power + powerStep);
         }
@@ -342,7 +423,11 @@ export class Game {
       this.cam.seat,
       this.match.ko,
     );
-    drawMatch(this.ctx, this.match, this.cam, this.aim, this.contactT);
+    drawMatch(this.ctx, this.match, this.cam, this.aim, this.contactT, {
+      charging: this.charging,
+      assist: this.assistOn(),
+      precision: this.precision(),
+    });
   }
 
   private menu(): void {
@@ -472,23 +557,58 @@ export class Game {
       : "";
     this.overlay.querySelector("[data-back]")?.addEventListener("click", () => this.menu());
     this.touch.innerHTML = `
-      <button data-fine>Fine 0.25°</button>
+      <button data-aim>Aim</button>
+      <button data-charge>Hold charge</button>
+      <button data-assist class="${this.assist ? "on" : ""}">Assist</button>
       <button data-ccw>Q</button>
       <button data-cw>E</button>
-      <button data-nib>[ nib</button>
-      <button data-clip>clip ]</button>
+      <button data-tip>Z tip</button>
+      <button data-mid>X mid</button>
+      <button data-clip>C clip</button>
       <button data-skip>Skip KO</button>`;
-    this.touch.querySelector("[data-fine]")!.addEventListener("click", () => {
-      this.fine = !this.fine;
-      (this.touch.querySelector("[data-fine]") as HTMLButtonElement).classList.toggle("on", this.fine);
+    this.touch.querySelector("[data-aim]")!.addEventListener("click", () => this.enterAim());
+    const chargeBtn = this.touch.querySelector("[data-charge]") as HTMLButtonElement;
+    chargeBtn.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      this.enterAim();
+      this.charging = true;
+      if (this.aim && this.aim.power < CHARGE_START) this.aim.power = CHARGE_START;
     });
-    this.touch.querySelector("[data-cw]")!.addEventListener("click", () => this.match && addYaw(this.match, this.fine ? 0.25 : 1));
-    this.touch.querySelector("[data-ccw]")!.addEventListener("click", () => this.match && addYaw(this.match, this.fine ? -0.25 : -1));
-    this.touch.querySelector("[data-nib]")!.addEventListener("click", () => {
-      this.contactT = clampContact(this.contactT - 0.08);
+    chargeBtn.addEventListener("pointerup", () => {
+      if (this.charging) {
+        this.charging = false;
+        this.releaseFlick();
+      }
+    });
+    chargeBtn.addEventListener("pointerleave", () => {
+      if (this.charging) {
+        this.charging = false;
+        this.releaseFlick();
+      }
+    });
+    this.touch.querySelector("[data-assist]")!.addEventListener("click", () => {
+      this.assist = !this.assist;
+      (this.touch.querySelector("[data-assist]") as HTMLButtonElement).classList.toggle("on", this.assist);
+    });
+    this.touch.querySelector("[data-cw]")!.addEventListener("click", () => {
+      const prec = this.precision();
+      this.match && addYaw(this.match, aimStep(prec === "ultra", prec === "coarse"));
+    });
+    this.touch.querySelector("[data-ccw]")!.addEventListener("click", () => {
+      const prec = this.precision();
+      this.match && addYaw(this.match, -aimStep(prec === "ultra", prec === "coarse"));
+    });
+    this.touch.querySelector("[data-tip]")!.addEventListener("click", () => {
+      this.contactT = 0.08;
+      if (this.aim) this.aim.contactT = this.contactT;
+    });
+    this.touch.querySelector("[data-mid]")!.addEventListener("click", () => {
+      this.contactT = 0.5;
+      if (this.aim) this.aim.contactT = this.contactT;
     });
     this.touch.querySelector("[data-clip]")!.addEventListener("click", () => {
-      this.contactT = clampContact(this.contactT + 0.08);
+      this.contactT = 0.92;
+      if (this.aim) this.aim.contactT = this.contactT;
     });
     this.touch.querySelector("[data-skip]")!.addEventListener("click", () => this.match && trySkipKo(this.match));
     if (new URLSearchParams(location.search).get("demo") === "ko" && this.match) {

@@ -1,8 +1,16 @@
 import type { KoState } from "../cinema/ko.ts";
+import type { AimPrecision } from "../input/command.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { MatchState } from "../match/match.ts";
+import { closestSegSeg } from "../physics/capsule.ts";
 import { contactPoint, endpoints, travelIfPower, type PenBody } from "../physics/world.ts";
 import { add, degToRad, len, radToDeg, scale, sub, v, wrapDeg, type Vec2 } from "../physics/vec2.ts";
+
+export interface ControlHud {
+  charging: boolean;
+  assist: boolean;
+  precision: AimPrecision;
+}
 
 export interface Cam {
   ox: number;
@@ -165,6 +173,7 @@ export function drawMatch(
   cam: Cam,
   aim: AimPreview | null,
   contactT: number,
+  hud: ControlHud = { charging: false, assist: true, precision: "fine" },
 ): void {
   const { width, height } = ctx.canvas;
   ctx.clearRect(0, 0, width, height);
@@ -211,24 +220,55 @@ export function drawMatch(
   }
 
   if (aim && (m.phase === "aim" || m.phase === "place")) {
-    const grab = contactPoint(actor, aim.contactT);
-    const dir = v(Math.cos(degToRad(aim.aimDeg)), Math.sin(degToRad(aim.aimDeg)));
-    const ghostLen = 18 + aim.power * 28;
-    const tip = add(grab, scale(dir, ghostLen));
-    const a = toScreen(cam, grab, dw, dd);
-    const b = toScreen(cam, tip, dw, dd);
-    ctx.strokeStyle = travelIfPower(actor, aim.power) > 48 ? "#e23b2e" : "#f4e27a";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    drawAimGhost(ctx, cam, m, actor, aim, dw, dd);
   }
 
-  drawHud(ctx, m, aim, contactT, width);
+  drawHud(ctx, m, aim, contactT, width, height, hud);
   if (m.ko) drawKo(ctx, m.ko, width, height);
+}
+
+function drawAimGhost(
+  ctx: CanvasRenderingContext2D,
+  cam: Cam,
+  m: MatchState,
+  actor: PenBody,
+  aim: AimPreview,
+  dw: number,
+  dd: number,
+): void {
+  const grab = contactPoint(actor, aim.contactT);
+  const dir = v(Math.cos(degToRad(aim.aimDeg)), Math.sin(degToRad(aim.aimDeg)));
+  const travel = Math.min(travelIfPower(actor, aim.power), 90);
+  const tip = add(grab, scale(dir, travel));
+  const them = m.world.pens[actor.id === 0 ? 1 : 0];
+  const T = endpoints(them);
+  const hit = closestSegSeg(grab, tip, T.nib, T.clip);
+  const willHit = !them.out && hit.dist <= them.spec.radius + actor.spec.radius + 0.35;
+  const end = willHit ? hit.pa : tip;
+  const a = toScreen(cam, grab, dw, dd);
+  const b = toScreen(cam, end, dw, dd);
+  const danger = travel > 52;
+  ctx.strokeStyle = danger ? "#e23b2e" : willHit ? "#7dffb2" : "#f4e27a";
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Stop / impact marker
+  ctx.fillStyle = willHit ? "#7dffb2" : danger ? "#e23b2e" : "#f4e27a";
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, willHit ? 7 : 5, 0, Math.PI * 2);
+  ctx.fill();
+  if (willHit) {
+    const onPen = toScreen(cam, hit.pb, dw, dd);
+    ctx.strokeStyle = "#fff8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(onPen.x, onPen.y, 9, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 }
 
 function drawHud(
@@ -237,6 +277,8 @@ function drawHud(
   aim: AimPreview | null,
   contactT: number,
   width: number,
+  height: number,
+  control: ControlHud,
 ): void {
   const p = m.world.pens[m.turn];
   const yaw = wrapDeg(radToDeg(p.angle));
@@ -244,27 +286,61 @@ function drawHud(
   ctx.fillStyle = "#d7e4ff";
   ctx.font = "700 15px 'Segoe UI', sans-serif";
   ctx.fillText(`${m.fighters[0].name}  ${m.scores[0]}  –  ${m.scores[1]}  ${m.fighters[1].name}`, 18, 28);
+
+  const phaseLabel =
+    m.phase === "place"
+      ? "PLACE · WASD / drag"
+      : m.phase === "aim"
+        ? control.charging
+          ? "CHARGE · release Space to flick"
+          : "AIM · hold Space to charge · Enter flick"
+        : m.phase.toUpperCase();
+  ctx.fillStyle = control.charging ? "#ffd27a" : "#cfe8ff";
+  ctx.font = "700 13px 'Segoe UI', sans-serif";
+  ctx.fillText(phaseLabel, 18, 48);
+
   ctx.font = "12px ui-monospace, Consolas, monospace";
   ctx.fillStyle = "#8fd0ff";
+  const prec =
+    control.precision === "ultra" ? "0.10°" : control.precision === "coarse" ? "1.50°" : "0.25°";
   ctx.fillText(
-    `yaw ${yaw.toFixed(2)}°   aim ${aimDeg.toFixed(2)}°   contact ${(contactT * 100).toFixed(0)}%   ${m.phase}   P${m.turn + 1}`,
+    `yaw ${yaw.toFixed(2)}°   aim ${aimDeg.toFixed(2)}°   contact ${(contactT * 100).toFixed(0)}%   step ${prec}   assist ${control.assist ? "on" : "off"}`,
     18,
-    48,
+    68,
   );
+
   if (aim) {
-    const red = travelIfPower(p, aim.power) > 52;
-    ctx.fillStyle = red ? "#ff5a4a" : "#f4e27a";
-    ctx.fillRect(18, 58, 160 * aim.power, 8);
-    ctx.strokeStyle = "#111";
-    ctx.strokeRect(18, 58, 160, 8);
-    if (red) {
-      ctx.fillStyle = "#ff5a4a";
-      ctx.fillText("you'll go off too", 186, 66);
+    const travel = travelIfPower(p, aim.power);
+    const red = travel > 52;
+    const barX = 18;
+    const barY = 78;
+    const barW = 220;
+    ctx.fillStyle = "#0a1a14";
+    ctx.fillRect(barX, barY, barW, 14);
+    ctx.fillStyle = red ? "#e23b2e" : control.charging ? "#ffd27a" : "#3dffb0";
+    ctx.fillRect(barX, barY, barW * aim.power, 14);
+    ctx.strokeStyle = "#ead9a8";
+    ctx.strokeRect(barX, barY, barW, 14);
+    for (let i = 1; i <= 4; i++) {
+      const x = barX + (barW * i) / 5;
+      ctx.strokeStyle = "#ffffff55";
+      ctx.beginPath();
+      ctx.moveTo(x, barY);
+      ctx.lineTo(x, barY + 14);
+      ctx.stroke();
     }
+    ctx.fillStyle = red ? "#ff8a7a" : "#d7e4ff";
+    ctx.font = "11px ui-monospace, Consolas, monospace";
+    ctx.fillText(
+      `power ${(aim.power * 100).toFixed(0)}%   travel ~${travel.toFixed(0)}cm${red ? "  ·  you'll go off" : ""}`,
+      barX + barW + 10,
+      barY + 11,
+    );
   }
-  ctx.fillStyle = "rgba(255,255,255,0.5)";
+
+  ctx.fillStyle = "rgba(255,255,255,0.45)";
   ctx.font = "11px 'Segoe UI', sans-serif";
-  ctx.fillText(KEY_HELP + " · drag to place · pull to flick", 18, ctx.canvas.height - 16);
+  ctx.fillText(KEY_HELP + " · click desk to aim · pull to flick · V assist", 18, height - 16);
   void width;
 }
 

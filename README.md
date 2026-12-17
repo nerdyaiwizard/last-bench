@@ -18,13 +18,13 @@ Open the Vite URL, sit down, pull your pen.
 Keyboard (full shot, no mouse):
 
 - **WASD** place
-- **Q / E** yaw the barrel
-- **[ ]** contact bead (nib ↔ clip)
-- **Enter** or **Tab** enter aim
-- **← →** aim
-- **↑ ↓** power (or **1–5**)
-- **Space** flick
-- **Shift** 0.25° fine
-- **Esc** cancel aim / skip KO
+- **Q / E** yaw
+- **Z / X / C** tip / mid / clip (`[` `]` nudge)
+- **Enter** or **Tab** aim
+- **Hold Space** charge, **release** to flick
+- **← →** aim · **↑ ↓** or **1–5** power · scroll wheel power while aiming
+- **Shift** ultra-fine 0.1° · **Ctrl** coarse 1.5° · default 0.25°
+- **V** soft aim assist on/off
+- **Esc** cancel / skip KO
 
-Mouse still works: drag to place, pull to flick.
+Mouse: drag to place, pull to aim/power, click empty desk to aim at a point, right-click cancel.

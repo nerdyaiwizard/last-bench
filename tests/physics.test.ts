@@ -49,9 +49,10 @@ describe("opening cap and yaw", () => {
   });
 
   it("snaps yaw to 0.25° in fine mode", () => {
-    expect(snapYaw(10.12, true)).toBe(10);
-    expect(snapYaw(10.13, true)).toBe(10.25);
-    expect(snapYaw(10.4, false)).toBe(10);
+    expect(snapYaw(10.12, "fine")).toBe(10);
+    expect(snapYaw(10.13, "fine")).toBe(10.25);
+    expect(snapYaw(10.4, "coarse")).toBe(10.5);
+    expect(snapYaw(10.04, "ultra")).toBe(10);
   });
 });
 

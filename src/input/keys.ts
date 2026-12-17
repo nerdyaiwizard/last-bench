@@ -1,24 +1,19 @@
-import { snapAim } from "./command.ts";
+import { snapAim, type AimPrecision } from "./command.ts";
 import { radToDeg, wrapDeg } from "../physics/vec2.ts";
 import { contactPoint, type PenBody } from "../physics/world.ts";
 
-export const KEY_HELP = [
-  "WASD place",
-  "Q/E yaw",
-  "[ ] contact",
-  "Enter aim",
-  "← → aim",
-  "↑ ↓ power",
-  "1–5 power",
-  "Space flick",
-  "Shift fine 0.25°",
-  "Esc cancel / skip KO",
-].join(" · ");
+export const KEY_HELP =
+  "WASD place · Q/E yaw · [ ] / ZXC contact · Enter aim · hold Space charge · ←→ aim · ↑↓ power · 1–5 · Shift fine · Ctrl coarse · Esc";
 
-export function defaultAimDeg(me: PenBody, them: PenBody, contactT: number, fine: boolean): number {
+export function defaultAimDeg(
+  me: PenBody,
+  them: PenBody,
+  contactT: number,
+  precision: AimPrecision = "fine",
+): number {
   const grab = contactPoint(me, contactT);
   const deg = radToDeg(Math.atan2(them.pos.y - grab.y, them.pos.x - grab.x));
-  return snapAim(wrapDeg(deg), fine);
+  return snapAim(wrapDeg(deg), precision);
 }
 
 export function powerNotch(digit: string): number | null {
@@ -35,3 +30,9 @@ export const SCROLL_KEYS = new Set([
   "ArrowRight",
   "Tab",
 ]);
+
+export const CONTACT_PRESETS: Record<string, number> = {
+  KeyZ: 0.08,
+  KeyX: 0.5,
+  KeyC: 0.92,
+};

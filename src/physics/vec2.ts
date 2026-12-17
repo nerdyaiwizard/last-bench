@@ -69,3 +69,10 @@ export function wrapDeg(d: number): number {
 export function snap(n: number, step: number): number {
   return Math.round(n / step) * step;
 }
+
+/** Signed shortest difference a - b in (-180, 180]. */
+export function angleDiffDeg(a: number, b: number): number {
+  let d = wrapDeg(a - b);
+  if (d > 180) d -= 360;
+  return d;
+}

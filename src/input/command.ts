@@ -1,7 +1,8 @@
 import { clamp, snap, wrapDeg } from "../physics/vec2.ts";
 
 export const FINE_YAW = 0.25;
-export const COARSE_YAW = 1;
+export const ULTRA_YAW = 0.1;
+export const COARSE_YAW = 1.5;
 export const OPENING_POWER_CAP = 0.42;
 
 export interface ShotCommand {
@@ -16,12 +17,26 @@ export function clampContact(t: number): number {
   return clamp(t, 0, 1);
 }
 
-export function snapYaw(deg: number, fine: boolean): number {
-  return wrapDeg(snap(deg, fine ? FINE_YAW : COARSE_YAW));
+export type AimPrecision = "ultra" | "fine" | "coarse";
+
+export function snapYaw(deg: number, precision: AimPrecision | boolean = "fine"): number {
+  const step =
+    precision === true || precision === "fine"
+      ? FINE_YAW
+      : precision === "ultra"
+        ? ULTRA_YAW
+        : COARSE_YAW;
+  return wrapDeg(snap(deg, step));
 }
 
-export function snapAim(deg: number, fine: boolean): number {
-  return wrapDeg(snap(deg, fine ? FINE_YAW : COARSE_YAW));
+export function snapAim(deg: number, precision: AimPrecision | boolean = "fine"): number {
+  const step =
+    precision === true || precision === "fine"
+      ? FINE_YAW
+      : precision === "ultra"
+        ? ULTRA_YAW
+        : COARSE_YAW;
+  return wrapDeg(snap(deg, step));
 }
 
 export function cappedPower(power: number, opening: boolean, capOn: boolean): number {
