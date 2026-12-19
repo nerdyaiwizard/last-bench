@@ -131,8 +131,14 @@ test.describe("Menu and Geometry Box setup", () => {
 
     const bot = page.locator("#bot");
     await bot.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect(bot).toHaveValue("pinky");
+    // On macOS, ArrowDown on a closed <select> opens the native menu instead of changing value directly.
+    // Assert directly that our keydown handler does NOT call preventDefault() on form controls.
+    const arrowPrevented = await bot.evaluate((el) => {
+      const ev = new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+    expect(arrowPrevented).toBe(false);
     tracker.assertClean();
   });
 
