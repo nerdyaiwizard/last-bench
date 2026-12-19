@@ -50,6 +50,7 @@ export function lerp(a: Vec2, b: Vec2, t: number): Vec2 {
 }
 
 export function clamp(n: number, lo: number, hi: number): number {
+  if (!Number.isFinite(n)) return lo;
   return Math.max(lo, Math.min(hi, n));
 }
 
@@ -62,11 +63,13 @@ export function radToDeg(r: number): number {
 }
 
 export function wrapDeg(d: number): number {
+  if (!Number.isFinite(d)) return 0;
   const x = d % 360;
   return x < 0 ? x + 360 : x;
 }
 
 export function snap(n: number, step: number): number {
+  if (!Number.isFinite(n) || !Number.isFinite(step) || step <= 0) return 0;
   return Math.round(n / step) * step;
 }
 

@@ -163,6 +163,10 @@ export const ROSTER: PenSpec[] = [
   },
 ];
 
+export function isValidPenId(id: string): boolean {
+  return ROSTER.some((x) => x.id === id);
+}
+
 export function penById(id: string): PenSpec {
   const p = ROSTER.find((x) => x.id === id);
   if (!p) throw new Error(`unknown pen ${id}`);

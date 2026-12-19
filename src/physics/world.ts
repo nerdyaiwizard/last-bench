@@ -19,12 +19,25 @@ import {
   v,
 } from "./vec2.ts";
 import { capsuleOverlap } from "./capsule.ts";
-import { TEAK, type Desk } from "./edge.ts";
+import { comOut, segmentIntersectsDesk, TEAK, type Desk } from "./edge.ts";
 
 export const G = 980;
 export const REST_V = 2.2;
 export const REST_W = 0.4;
 export const FLOOR_Z = 38;
+export const SNAP_IMPULSE = 520;
+
+export interface Shard {
+  pos: Vec2;
+  vel: Vec2;
+  angle: number;
+  omega: number;
+  len: number;
+  life: number;
+  maxLife: number;
+  fill: string;
+  stripe: string;
+}
 
 export interface PenBody {
   id: 0 | 1;
@@ -37,18 +50,21 @@ export interface PenBody {
   fallZ: number;
   fallVz: number;
   out: boolean;
+  snapped?: boolean;
 }
 
 export interface World {
   desk: Desk;
   pens: [PenBody, PenBody];
   stains: Vec2[];
+  shards: Shard[];
 }
 
 export interface StepEvent {
-  kind: "clack" | "ink" | "out";
+  kind: "clack" | "ink" | "out" | "snap";
   at: Vec2;
   heavy: boolean;
+  impulse?: number;
 }
 
 function axis(angle: number): Vec2 {
@@ -159,21 +175,20 @@ const BAUMGARTE = 0.9;
 const FRICTION = 0.35;
 const SOLVER_ITERS = 6;
 
-function resolveOverlap(a: PenBody, b: PenBody): boolean {
-  const hit = contact(a, b);
-  if (!hit) return false;
+function resolveOverlap(a: PenBody, b: PenBody, hit: { n: Vec2; overlap: number }): void {
   const invMa = 1 / a.spec.mass;
   const invMb = 1 / b.spec.mass;
   const corrMag = (Math.max(hit.overlap - SLOP, 0) * BAUMGARTE) / (invMa + invMb);
-  if (corrMag <= 0) return true;
+  if (corrMag <= 0) return;
   a.pos = sub(a.pos, scale(hit.n, corrMag * invMa));
   b.pos = add(b.pos, scale(hit.n, corrMag * invMb));
-  return true;
 }
 
-function resolveImpulse(a: PenBody, b: PenBody): StepEvent | null {
-  const hit = contact(a, b);
-  if (!hit) return null;
+function resolveImpulse(
+  a: PenBody,
+  b: PenBody,
+  hit: { n: Vec2; overlap: number; pa: Vec2; pb: Vec2 },
+): StepEvent | null {
   const pa = hit.pa;
   const pb = hit.pb;
   const n = hit.n;
@@ -217,40 +232,75 @@ function resolveImpulse(a: PenBody, b: PenBody): StepEvent | null {
       applyImpulse(b, pb, Jt);
     }
   }
-  const heavy = Math.abs(j) > 40;
+  const imp = Math.abs(j);
+  if (imp <= 1e-3) return null;
+  const heavy = imp > 40;
   const ink = (a.spec.gel || b.spec.gel) && heavy;
   return {
     kind: ink ? "ink" : "clack",
     at: lerp(pa, pb, 0.5),
     heavy,
+    impulse: imp,
   };
 }
 
 function collide(a: PenBody, b: PenBody): StepEvent | null {
   if (a.out || b.out) return null;
-  let event: StepEvent | null = null;
+  let best: StepEvent | null = null;
   for (let i = 0; i < SOLVER_ITERS; i++) {
-    if (!resolveOverlap(a, b)) break;
-    const ev = resolveImpulse(a, b);
-    if (ev) event = ev;
+    const hit = contact(a, b);
+    if (!hit) break;
+    // Resolve velocity impulse first using the contact before positional correction can drop overlap.
+    const ev = resolveImpulse(a, b, hit);
+    if (ev && (!best || (ev.impulse ?? 0) > (best.impulse ?? 0))) {
+      best = ev;
+    }
+    resolveOverlap(a, b, hit);
   }
-  return event;
+  return best;
 }
 
 export function separatePens(w: World): void {
   const [a, b] = w.pens;
   for (let i = 0; i < SOLVER_ITERS; i++) {
-    if (!resolveOverlap(a, b)) break;
+    const hit = contact(a, b);
+    if (!hit) break;
+    resolveOverlap(a, b, hit);
+  }
+}
+
+/** During placement, only displace the active pen so players cannot shove the opponent's pen. */
+export function separatePensForPlacement(w: World, activeId: 0 | 1): void {
+  const active = w.pens[activeId];
+  const other = w.pens[activeId === 0 ? 1 : 0];
+  if (other.out) return;
+  for (let i = 0; i < SOLVER_ITERS; i++) {
+    const hit = contact(active, other);
+    if (!hit) break;
+    const push = Math.max(hit.overlap - SLOP, 0);
+    if (push <= 0) break;
+    active.pos = sub(active.pos, scale(hit.n, push));
+    active.pos = clampToHalf(active.pos, activeId, w.desk, active.spec.length * 0.35);
   }
 }
 
 function slide(p: PenBody, dt: number): void {
   if (p.out) {
-    p.fallVz += G * dt;
-    p.fallZ += p.fallVz * dt;
+    if (p.fallZ >= FLOOR_Z && p.fallVz > 0) {
+      p.fallZ = FLOOR_Z;
+      p.fallVz = -p.fallVz * 0.25;
+      if (Math.abs(p.fallVz) < 12) p.fallVz = 0;
+      p.vel = scale(p.vel, 0.4);
+      p.omega *= 0.4;
+    } else if (p.fallZ < FLOOR_Z || p.fallVz < 0) {
+      p.fallVz += G * dt;
+      p.fallZ = Math.min(FLOOR_Z, p.fallZ + p.fallVz * dt);
+    }
     p.pos = add(p.pos, scale(p.vel, dt));
     p.angle += p.omega * dt;
-    p.vel = scale(p.vel, 0.999);
+    const airDrag = Math.exp(-0.4 * dt);
+    p.vel = scale(p.vel, airDrag);
+    p.omega *= airDrag;
     return;
   }
   p.pos = add(p.pos, scale(p.vel, dt));
@@ -267,20 +317,14 @@ function slide(p: PenBody, dt: number): void {
 
 function fullyOff(p: PenBody, desk: Desk): boolean {
   const { nib, clip } = endpoints(p);
-  return (
-    (nib.x < 0 && clip.x < 0) ||
-    (nib.x > desk.w && clip.x > desk.w) ||
-    (nib.y < 0 && clip.y < 0) ||
-    (nib.y > desk.d && clip.y > desk.d)
-  );
+  return !segmentIntersectsDesk(nib, clip, desk);
 }
 
 export function markOuts(w: World, rules: HouseRules): StepEvent[] {
   const events: StepEvent[] = [];
   for (const p of w.pens) {
     if (p.out) continue;
-    const comOff = p.pos.x <= 0 || p.pos.x >= w.desk.w || p.pos.y <= 0 || p.pos.y >= w.desk.d;
-    const out = rules.centreOut ? comOff : fullyOff(p, w.desk);
+    const out = rules.centreOut ? comOut(p.pos, w.desk) : fullyOff(p, w.desk);
     if (out) {
       p.out = true;
       p.fallVz = 40;
@@ -290,11 +334,62 @@ export function markOuts(w: World, rules: HouseRules): StepEvent[] {
   return events;
 }
 
+function snapHexPencil(p: PenBody, hitAt: Vec2, w: World, impulse: number): StepEvent | null {
+  if (!p.spec.hex || p.snapped) return null;
+  const oldLen = p.spec.length;
+  const stubLen = Math.max(8.5, oldLen * 0.58);
+  const brokenLen = Math.max(2.5, oldLen - stubLen);
+  const { nib } = endpoints(p);
+  p.snapped = true;
+  p.spec = {
+    ...p.spec,
+    length: stubLen,
+    mass: Math.max(3.2, p.spec.mass * 0.68),
+    comOffset: p.spec.comOffset * 0.5,
+  };
+  const a = axis(p.angle);
+  const perp = v(-a.y, a.x);
+  const sideSign = dot(sub(hitAt, p.pos), perp) >= 0 ? -1 : 1;
+  w.shards.push({
+    pos: copy(nib),
+    vel: add(scale(a, -45), scale(perp, sideSign * 55)),
+    angle: p.angle,
+    omega: sideSign * 16,
+    len: brokenLen,
+    life: 0,
+    maxLife: 1.4,
+    fill: p.spec.fill,
+    stripe: p.spec.stripe,
+  });
+  return { kind: "snap", at: copy(hitAt), heavy: true, impulse };
+}
+
+function stepShards(w: World, dt: number): void {
+  for (let i = w.shards.length - 1; i >= 0; i--) {
+    const sh = w.shards[i]!;
+    sh.life += dt;
+    if (sh.life >= sh.maxLife) {
+      w.shards.splice(i, 1);
+      continue;
+    }
+    sh.pos = add(sh.pos, scale(sh.vel, dt));
+    sh.angle += sh.omega * dt;
+    const drag = Math.exp(-3.2 * dt);
+    sh.vel = scale(sh.vel, drag);
+    sh.omega *= drag;
+  }
+}
+
 export function stepWorld(w: World, dt: number, rules: HouseRules): StepEvent[] {
   const events: StepEvent[] = [];
-  const rel = len(sub(w.pens[0].vel, w.pens[1].vel));
+  stepShards(w, dt);
+  const relLin = len(sub(w.pens[0].vel, w.pens[1].vel));
+  const tipSpeed =
+    Math.abs(w.pens[0].omega) * w.pens[0].spec.length * 0.5 +
+    Math.abs(w.pens[1].omega) * w.pens[1].spec.length * 0.5;
+  const maxSweepSpeed = relLin + tipSpeed;
   const minR = Math.min(w.pens[0].spec.radius, w.pens[1].spec.radius);
-  const steps = Math.min(12, Math.max(1, Math.ceil((rel * dt) / Math.max(0.25 * minR, 0.08))));
+  const steps = Math.min(24, Math.max(1, Math.ceil((maxSweepSpeed * dt) / Math.max(0.25 * minR, 0.08))));
   const h = dt / steps;
   for (let i = 0; i < steps; i++) {
     for (const p of w.pens) slide(p, h);
@@ -302,6 +397,12 @@ export function stepWorld(w: World, dt: number, rules: HouseRules): StepEvent[] 
     if (c) {
       events.push(c);
       if (c.kind === "ink") w.stains.push(copy(c.at));
+      if (rules.hexSnap && (c.impulse ?? 0) >= SNAP_IMPULSE) {
+        for (const p of w.pens) {
+          const snapEv = snapHexPencil(p, c.at, w, c.impulse ?? 0);
+          if (snapEv) events.push(snapEv);
+        }
+      }
     }
     events.push(...markOuts(w, rules));
   }
@@ -336,6 +437,7 @@ export function makeWorld(
       makeBody(1, specB, modsB, pb, Math.PI),
     ],
     stains: [],
+    shards: [],
   };
 }
 

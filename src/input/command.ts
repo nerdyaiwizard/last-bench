@@ -19,24 +19,22 @@ export function clampContact(t: number): number {
 
 export type AimPrecision = "ultra" | "fine" | "coarse";
 
+export function stepForPrecision(precision: AimPrecision | boolean = "fine"): number {
+  if (precision === true || precision === "fine") return FINE_YAW;
+  if (precision === "ultra") return ULTRA_YAW;
+  return COARSE_YAW;
+}
+
+function snapAngle(deg: number, precision: AimPrecision | boolean = "fine"): number {
+  return wrapDeg(snap(deg, stepForPrecision(precision)));
+}
+
 export function snapYaw(deg: number, precision: AimPrecision | boolean = "fine"): number {
-  const step =
-    precision === true || precision === "fine"
-      ? FINE_YAW
-      : precision === "ultra"
-        ? ULTRA_YAW
-        : COARSE_YAW;
-  return wrapDeg(snap(deg, step));
+  return snapAngle(deg, precision);
 }
 
 export function snapAim(deg: number, precision: AimPrecision | boolean = "fine"): number {
-  const step =
-    precision === true || precision === "fine"
-      ? FINE_YAW
-      : precision === "ultra"
-        ? ULTRA_YAW
-        : COARSE_YAW;
-  return wrapDeg(snap(deg, step));
+  return snapAngle(deg, precision);
 }
 
 export function cappedPower(power: number, opening: boolean, capOn: boolean): number {
@@ -45,13 +43,20 @@ export function cappedPower(power: number, opening: boolean, capOn: boolean): nu
   return p;
 }
 
+function finiteOr(n: unknown, fallback: number): number {
+  return typeof n === "number" && Number.isFinite(n) ? n : fallback;
+}
+
 export function parseShot(raw: Partial<ShotCommand>): ShotCommand {
   return {
-    place: { x: raw.place?.x ?? 0, y: raw.place?.y ?? 0 },
-    yawDeg: wrapDeg(raw.yawDeg ?? 0),
-    contactT: clampContact(raw.contactT ?? 0.5),
-    aimDeg: wrapDeg(raw.aimDeg ?? 0),
-    power: clamp(raw.power ?? 0, 0, 1),
+    place: {
+      x: finiteOr(raw.place?.x, 0),
+      y: finiteOr(raw.place?.y, 0),
+    },
+    yawDeg: wrapDeg(finiteOr(raw.yawDeg, 0)),
+    contactT: clampContact(finiteOr(raw.contactT, 0.5)),
+    aimDeg: wrapDeg(finiteOr(raw.aimDeg, 0)),
+    power: clamp(finiteOr(raw.power, 0), 0, 1),
   };
 }
 

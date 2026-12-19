@@ -24,6 +24,7 @@ describe("match", () => {
       { ...DEFAULT_RULES, originalOnly: true },
     );
     expect(m.inspectFoul).toBe(1);
+    expect(m.foulReason).toContain("Coin in barrel");
     expect(m.phase).toBe("over");
   });
 
@@ -42,18 +43,70 @@ describe("match", () => {
     expect(m.turn).toBe(1);
   });
 
-  it("a finishing out with cinema off still scores", () => {
+  it("a finishing out with cinema off deterministically scores a point", () => {
     const m = startMatch(you, botFighter(BOTS[0]!), DEFAULT_RULES, false, false);
-    m.world.pens[1].pos.x = 99.2;
+    m.openingFlick = false;
+    m.world.pens[1].pos.x = 96;
+    m.world.pens[1].pos.y = 26;
     fire(m, {
-      place: { x: 70, y: 26 },
+      place: { x: 76, y: 26 },
       yawDeg: 0,
       contactT: 0.5,
       aimDeg: 0,
-      power: 1,
+      power: 0.65,
     });
     for (let i = 0; i < 900; i++) stepMatch(m, 1 / 120);
-    expect(m.scores[0] + m.scores[1] + (m.phase === "place" ? 0 : 0)).toBeGreaterThanOrEqual(0);
-    expect(["place", "over", "cinema"]).toContain(m.phase);
+    expect(m.scores[0]).toBe(1);
+    expect(m.scores[1]).toBe(0);
+    expect(m.phase).toBe("place");
+  });
+
+  it("practice mode increments practiceOuts without ending match or stealing pens", () => {
+    const m = startMatch(
+      you,
+      { spec: penById("045"), mods: EMPTY_MODS, name: "Parked 045", human: false },
+      { ...DEFAULT_RULES, winnerKeeps: true, bestOf: 3 },
+      false,
+      false,
+      true,
+    );
+    m.openingFlick = false;
+    m.world.pens[1].pos.x = 96;
+    m.world.pens[1].pos.y = 26;
+    fire(m, {
+      place: { x: 76, y: 26 },
+      yawDeg: 0,
+      contactT: 0.5,
+      aimDeg: 0,
+      power: 0.65,
+    });
+    for (let i = 0; i < 900; i++) stepMatch(m, 1 / 120);
+    expect(m.practiceOuts).toBe(1);
+    expect(m.stolen).toBeNull();
+    expect(m.phase).toBe("place");
+    expect(m.turn).toBe(0);
+  });
+
+  it("firstTurnKoBan rescues out pens and separates them", () => {
+    const m = startMatch(
+      you,
+      botFighter(BOTS[0]!),
+      { ...DEFAULT_RULES, firstTurnKoBan: true, openingCap: false },
+      false,
+      false,
+    );
+    m.world.pens[1].pos.x = 96;
+    m.world.pens[1].pos.y = 26;
+    fire(m, {
+      place: { x: 76, y: 26 },
+      yawDeg: 0,
+      contactT: 0.5,
+      aimDeg: 0,
+      power: 0.65,
+    });
+    for (let i = 0; i < 900; i++) stepMatch(m, 1 / 120);
+    expect(m.scores).toEqual([0, 0]);
+    expect(m.world.pens[1].out).toBe(false);
+    expect(m.phase).toBe("place");
   });
 });

@@ -32,7 +32,7 @@ export function closestSegSeg(p1: Vec2, q1: Vec2, p2: Vec2, q2: Vec2): SegHit {
     } else {
       const b = dot(d1, d2);
       const denom = a * e - b * b;
-      s = Math.abs(denom) > EPS ? clamp((b * f - c * e) / denom, 0, 1) : 0;
+      s = Math.abs(denom) > 1e-6 * a * e ? clamp((b * f - c * e) / denom, 0, 1) : 0;
       t = (b * s + f) / e;
       if (t < 0) {
         t = 0;
@@ -68,10 +68,11 @@ export function segmentsCross(p1: Vec2, q1: Vec2, p2: Vec2, q2: Vec2): boolean {
   const o2 = orient(p1, q1, q2);
   const o3 = orient(p2, q2, p1);
   const o4 = orient(p2, q2, q1);
-  if (o1 === 0 && onSeg(p1, q1, p2)) return true;
-  if (o2 === 0 && onSeg(p1, q1, q2)) return true;
-  if (o3 === 0 && onSeg(p2, q2, p1)) return true;
-  if (o4 === 0 && onSeg(p2, q2, q1)) return true;
+  const eps = 1e-9;
+  if (Math.abs(o1) <= eps && onSeg(p1, q1, p2)) return true;
+  if (Math.abs(o2) <= eps && onSeg(p1, q1, q2)) return true;
+  if (Math.abs(o3) <= eps && onSeg(p2, q2, p1)) return true;
+  if (Math.abs(o4) <= eps && onSeg(p2, q2, q1)) return true;
   return o1 * o2 < 0 && o3 * o4 < 0;
 }
 
@@ -96,7 +97,8 @@ export function capsuleOverlap(
       n = norm(v(-axis.y, axis.x));
       if (len(n) < 1e-8) n = v(1, 0);
     }
-    const overlap = minD + (hit.crossed ? Math.max(rA, rB) * 0.35 : minD * 0.5);
+    // Use the minimal push along normal n from the crossing point toward B's closest endpoint projection.
+    const overlap = minD + Math.max(rA, rB) * 0.25;
     return { n, overlap, pa: hit.pa, pb: hit.pb };
   }
   n = norm(sub(hit.pb, hit.pa));

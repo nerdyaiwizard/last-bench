@@ -3,7 +3,7 @@ import { radToDeg, wrapDeg } from "../physics/vec2.ts";
 import { contactPoint, type PenBody } from "../physics/world.ts";
 
 export const KEY_HELP =
-  "WASD place · Q/E yaw · [ ] / ZXC contact · Enter aim · hold Space charge · ←→ aim · ↑↓ power · 1–5 · Shift fine · Ctrl coarse · Esc";
+  "WASD / drag pen place · pull bead flick · click desk aim · Q/E yaw · ZXC contact · hold Space charge · Enter flick · ←→ aim · ↑↓/1–5 power · V assist · M mute · Esc cancel";
 
 export function defaultAimDeg(
   me: PenBody,
@@ -17,9 +17,8 @@ export function defaultAimDeg(
 }
 
 export function powerNotch(digit: string): number | null {
-  const n = Number(digit);
-  if (n < 1 || n > 5) return null;
-  return n / 5;
+  if (!/^[1-5]$/.test(digit)) return null;
+  return Number(digit) / 5;
 }
 
 export const SCROLL_KEYS = new Set([

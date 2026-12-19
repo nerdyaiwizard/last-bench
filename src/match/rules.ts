@@ -5,6 +5,7 @@ export interface HouseRules {
   noMetal: boolean;
   originalOnly: boolean;
   winnerKeeps: boolean;
+  hexSnap: boolean;
   bestOf: 3 | 5;
 }
 
@@ -15,6 +16,7 @@ export const DEFAULT_RULES: HouseRules = {
   noMetal: false,
   originalOnly: false,
   winnerKeeps: false,
+  hexSnap: true,
   bestOf: 3,
 };
 
