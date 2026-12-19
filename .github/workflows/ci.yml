@@ -1,10 +1,8 @@
-name: CI
+name: CI (manual fallback)
 
+# Disabled on push/PR — CI runs on Codemagic (codemagic.yaml).
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify:

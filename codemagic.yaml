@@ -1,0 +1,39 @@
+workflows:
+  verify-web:
+    name: Verify Last Bench (Tests, Build, E2E)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/Library/Caches/ms-playwright
+    triggering:
+      events:
+        - push
+        - pull_request
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+        - pattern: main
+          include: true
+          source: false
+      cancel_previous_builds: true
+    environment:
+      node: 24
+      vars:
+        CI: "true"
+    scripts:
+      - name: Install dependencies
+        script: npm ci
+      - name: Run Vitest unit & integration suites
+        script: npm test
+      - name: Typecheck & build production bundle
+        script: npm run build
+      - name: Install Playwright Chromium
+        script: npx playwright install chromium
+      - name: Run Playwright browser E2E suite
+        script: npm run test:e2e
+    artifacts:
+      - dist/**/*
+      - test-results/**/*
