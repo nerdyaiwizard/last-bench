@@ -1,0 +1,299 @@
+import { BOTS, nextRival, type BotDef } from "../bots/bots.ts";
+import { KEY_HELP } from "../input/keys.ts";
+import type { HouseRules } from "../match/rules.ts";
+import { ROSTER, type Mods } from "../pens/roster.ts";
+import type { BoxSave } from "../storage/box.ts";
+import { cleanName, esc } from "./escape.ts";
+
+export type Mode = "practice" | "pass" | "bot";
+
+export interface SetupData {
+  mode: Mode;
+  box: BoxSave;
+  rules: HouseRules;
+  botId: string;
+  p2PenId: string;
+  p2Mods: Mods;
+}
+
+export interface SetupValues {
+  p1Mods: Mods;
+  p2Mods: Mods;
+  rules: HouseRules;
+  reducedMotion: boolean;
+  botId: string;
+  p2PenId: string;
+  p1Name: string;
+  p2Name: string;
+}
+
+export function renderMenu(
+  overlay: HTMLElement,
+  box: BoxSave,
+  onSelect: (mode: Mode) => void,
+): void {
+  const beaten = box.beatenBots.length;
+  const stats =
+    box.wins + box.losses > 0 || beaten > 0
+      ? `<div class="stats">
+          <span><strong>${box.wins}–${box.losses}</strong> W–L</span>
+          <span><strong>${box.streak}</strong> Streak</span>
+          <span><strong>${box.bestStreak}</strong> Best</span>
+          <span><strong>${beaten}/${BOTS.length}</strong> Bench</span>
+        </div>`
+      : "";
+  overlay.innerHTML = `
+    <div class="panel home">
+      <p class="chalk">Class 8-B · Last bench · Period 6</p>
+      <h1>LAST BENCH</h1>
+      <p class="tag">Two pens. One teak desk. Pull the yellow bead to flick, drag the barrel to place, send theirs to the floor.</p>
+      ${stats}
+      <div class="col">
+        <button data-go="practice">Practice desk</button>
+        <button data-go="pass">Pass &amp; Play</button>
+        <button data-go="bot">Vs last bench</button>
+      </div>
+      <p class="hint">${esc(KEY_HELP)}</p>
+    </div>`;
+  overlay.querySelectorAll("button").forEach((b) => {
+    b.addEventListener("click", () => {
+      const go = (b as HTMLButtonElement).dataset.go;
+      if (go === "practice" || go === "pass" || go === "bot") onSelect(go);
+    });
+  });
+}
+
+function renderLadder(beatenBots: string[], selectedId: string): string {
+  const next = nextRival(beatenBots);
+  const items = BOTS.map((b, idx) => {
+    const beaten = beatenBots.includes(b.id);
+    const active = b.id === selectedId;
+    const isNext = next?.id === b.id;
+    const cls = ["rung", beaten ? "beaten" : "", active ? "active" : "", isNext ? "next" : ""]
+      .filter(Boolean)
+      .join(" ");
+    return `<button type="button" class="${cls}" data-rival="${esc(b.id)}">
+      <span>${idx + 1}. ${esc(b.name)}</span>
+      <em>${beaten ? "✓" : isNext ? "Next" : ""}</em>
+    </button>`;
+  }).join("");
+  return `<h3>Bench ladder (${beatenBots.length}/${BOTS.length})</h3><div class="ladder">${items}</div>`;
+}
+
+function renderModFields(prefix: string, mods: Mods): string {
+  return `
+    <div class="mods">
+      <label>Tape (${mods.tape}) <input id="${prefix}tape" type="range" min="0" max="3" step="1" value="${mods.tape}"></label>
+      <label><input id="${prefix}cap" type="checkbox" ${mods.doubleCap ? "checked" : ""}> Double cap</label>
+      <label><input id="${prefix}coin" type="checkbox" ${mods.coin ? "checked" : ""}> Coin in barrel</label>
+      <label><input id="${prefix}rubber" type="checkbox" ${mods.rubber ? "checked" : ""}> Rubber band</label>
+      <label><input id="${prefix}refill" type="checkbox" ${mods.extraRefill ? "checked" : ""}> Extra refill</label>
+    </div>`;
+}
+
+export function renderSetup(
+  overlay: HTMLElement,
+  data: SetupData,
+  p1Mods: Mods,
+  handlers: {
+    onBack: () => void;
+    onPickPen: (penId: string) => void;
+    onPickRival: (botId: string) => void;
+    onStart: () => void;
+  },
+): void {
+  const { mode, box, rules, botId, p2PenId, p2Mods } = data;
+  const bots = BOTS.map(
+    (b) =>
+      `<option value="${esc(b.id)}" ${b.id === botId ? "selected" : ""}>${esc(b.name)} — ${esc(b.blurb)}</option>`,
+  ).join("");
+  const p2Pens = ROSTER.map(
+    (p) =>
+      `<option value="${esc(p.id)}" ${p.id === p2PenId ? "selected" : ""}>${esc(p.name)} — ${esc(p.blurb)}</option>`,
+  ).join("");
+
+  const pens = ROSTER.map((p) => {
+    const owned = box.owned.includes(p.id);
+    const locked = mode === "bot" && !owned;
+    const badge = locked
+      ? `<span class="pen-badge">Win it</span>`
+      : owned && mode === "bot"
+        ? `<span class="pen-badge">Owned</span>`
+        : "";
+    return `<button class="pen ${box.equipped === p.id ? "on" : ""}" data-pen="${esc(p.id)}" ${locked ? "disabled" : ""}>
+      <div class="pen-head"><strong>${esc(p.name)}</strong>${badge}</div>
+      <span>${esc(p.blurb)}</span>
+      <em>${esc(p.vice)}</em>
+    </button>`;
+  }).join("");
+
+  const passFields =
+    mode === "pass"
+      ? `<h3>Players &amp; P2 setup</h3>
+         <div class="names">
+           <label>P1 name <input id="p1name" type="text" maxlength="16" value="${esc(box.p1Name)}"></label>
+           <label>P2 name <input id="p2name" type="text" maxlength="16" value="${esc(box.p2Name)}"></label>
+         </div>
+         <select id="p2pen" aria-label="Player 2 pen">${p2Pens}</select>
+         <h4>Player 2 Jugaad</h4>
+         ${renderModFields("p2_", p2Mods)}`
+      : "";
+
+  const botSection =
+    mode === "bot"
+      ? `${renderLadder(box.beatenBots, botId)}
+         <h3>Opposite bench</h3>
+         <select id="bot">${bots}</select>`
+      : "";
+
+  overlay.innerHTML = `
+    <div class="panel setup">
+      <button class="back" data-back>← corridor</button>
+      <h2>Geometry box</h2>
+      <div class="pens">${pens}</div>
+      ${mode === "bot" ? `<p class="hint">Win a locked pen by beating its owner with <strong>Winner keeps the pen</strong> enabled — or test every pen freely in Practice &amp; Pass &amp; Play.</p>` : ""}
+      <h3>${mode === "pass" ? "Player 1 Jugaad" : "Jugaad"}</h3>
+      ${renderModFields("", p1Mods)}
+      <h3>House rules</h3>
+      <div class="mods">
+        <label><input id="centre" type="checkbox" ${rules.centreOut ? "checked" : ""}> Centre-out</label>
+        <label><input id="capflick" type="checkbox" ${rules.openingCap ? "checked" : ""}> Opening flick capped (42%)</label>
+        <label><input id="firstko" type="checkbox" ${rules.firstTurnKoBan ? "checked" : ""}> No first-turn KO</label>
+        <label><input id="nometal" type="checkbox" ${rules.noMetal ? "checked" : ""}> No metal</label>
+        <label><input id="original" type="checkbox" ${rules.originalOnly ? "checked" : ""}> Original only (no coin)</label>
+        <label><input id="keeps" type="checkbox" ${rules.winnerKeeps ? "checked" : ""}> Winner keeps the pen</label>
+        <label><input id="hexsnap" type="checkbox" ${rules.hexSnap ? "checked" : ""}> Hex pencil snap</label>
+        <label><input id="motion" type="checkbox" ${box.reducedMotion ? "checked" : ""}> Reduced KO motion</label>
+      </div>
+      ${mode !== "practice" ? `<label class="inline-select">Match length <select id="bestof"><option value="3" ${rules.bestOf === 3 ? "selected" : ""}>Best of 3 (first to 2)</option><option value="5" ${rules.bestOf === 5 ? "selected" : ""}>Best of 5 (first to 3)</option></select></label>` : ""}
+      ${botSection}
+      ${passFields}
+      <button class="go" data-start>Sit down</button>
+    </div>`;
+
+  overlay.querySelector("[data-back]")!.addEventListener("click", handlers.onBack);
+  for (const id of ["tape", "p2_tape"]) {
+    const tapeInput = overlay.querySelector<HTMLInputElement>(`#${id}`);
+    tapeInput?.addEventListener("input", () => {
+      const label = tapeInput.parentElement;
+      if (label && label.firstChild) label.firstChild.textContent = `Tape (${tapeInput.value}) `;
+    });
+  }
+  overlay.querySelectorAll("[data-pen]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      handlers.onPickPen((btn as HTMLElement).dataset.pen!);
+    });
+  });
+  overlay.querySelectorAll("[data-rival]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      handlers.onPickRival((btn as HTMLElement).dataset.rival!);
+    });
+  });
+  overlay.querySelector("[data-start]")!.addEventListener("click", handlers.onStart);
+}
+
+function readMods(overlay: HTMLElement, prefix: string, fallback: Mods): Mods {
+  const $ = (id: string) => overlay.querySelector<HTMLInputElement>(`#${prefix}${id}`);
+  if (!$("tape") && !$("cap")) return { ...fallback };
+  const tapeRaw = Number($("tape")?.value ?? 0);
+  const tape = (Number.isFinite(tapeRaw) ? Math.max(0, Math.min(3, Math.round(tapeRaw))) : 0) as 0 | 1 | 2 | 3;
+  return {
+    tape,
+    doubleCap: Boolean($("cap")?.checked),
+    coin: Boolean($("coin")?.checked),
+    rubber: Boolean($("rubber")?.checked),
+    extraRefill: Boolean($("refill")?.checked),
+  };
+}
+
+export function readSetupValues(
+  overlay: HTMLElement,
+  prev: SetupData,
+  prevP1Mods: Mods,
+): SetupValues {
+  const $ = (id: string) => overlay.querySelector<HTMLInputElement>(`#${id}`);
+  const botEl = overlay.querySelector<HTMLSelectElement>("#bot");
+  const p2El = overlay.querySelector<HTMLSelectElement>("#p2pen");
+  const bestOfVal = overlay.querySelector<HTMLSelectElement>("#bestof")?.value;
+  return {
+    p1Mods: readMods(overlay, "", prevP1Mods),
+    p2Mods: readMods(overlay, "p2_", prev.p2Mods),
+    reducedMotion: Boolean($("motion")?.checked),
+    rules: {
+      ...prev.rules,
+      centreOut: Boolean($("centre")?.checked),
+      openingCap: Boolean($("capflick")?.checked),
+      firstTurnKoBan: Boolean($("firstko")?.checked),
+      noMetal: Boolean($("nometal")?.checked),
+      originalOnly: Boolean($("original")?.checked),
+      winnerKeeps: Boolean($("keeps")?.checked),
+      hexSnap: $("hexsnap") ? Boolean($("hexsnap")!.checked) : prev.rules.hexSnap,
+      bestOf: bestOfVal === "5" ? 5 : bestOfVal === "3" ? 3 : prev.rules.bestOf,
+    },
+    botId: botEl ? botEl.value : prev.botId,
+    p2PenId: p2El ? p2El.value : prev.p2PenId,
+    p1Name: $("p1name") ? cleanName($("p1name")!.value, "P1") : prev.box.p1Name,
+    p2Name: $("p2name") ? cleanName($("p2name")!.value, "P2") : prev.box.p2Name,
+  };
+}
+
+export function renderResult(
+  overlay: HTMLElement,
+  opts: {
+    title: string;
+    p1Name: string;
+    p2Name: string;
+    scores: [number, number];
+    notice: string;
+    isFoul: boolean;
+    statsLine: string;
+    nextBot: BotDef | null;
+    shareText: string;
+  },
+  handlers: {
+    onAgain: () => void;
+    onSetup: () => void;
+    onMenu: () => void;
+    onNextRival: (botId: string) => void;
+  },
+): void {
+  const primaryBtn = opts.isFoul
+    ? `<button data-setup>Open geometry box</button>`
+    : `<button data-again>Ek aur</button>`;
+  const nextBtn =
+    !opts.isFoul && opts.nextBot
+      ? `<button data-next="${esc(opts.nextBot.id)}">Next rival: ${esc(opts.nextBot.name)} →</button>`
+      : "";
+  const shareBtn = !opts.isFoul ? `<button data-share>Copy result</button>` : "";
+  const setupAlt = !opts.isFoul ? `<button data-setup>Geometry box</button>` : "";
+
+  overlay.innerHTML = `
+    <div class="panel">
+      <h2>${esc(opts.title)}</h2>
+      <p>${esc(opts.p1Name)} ${opts.scores[0]} – ${opts.scores[1]} ${esc(opts.p2Name)}</p>
+      ${opts.statsLine ? `<p class="hint">${esc(opts.statsLine)}</p>` : ""}
+      ${opts.notice ? `<p class="notice">${esc(opts.notice)}</p>` : ""}
+      <div class="row">
+        ${primaryBtn}
+        ${nextBtn}
+        ${shareBtn}
+        ${setupAlt}
+        <button data-back>Corridor</button>
+      </div>
+    </div>`;
+
+  overlay.querySelector("[data-again]")?.addEventListener("click", handlers.onAgain);
+  overlay.querySelector("[data-setup]")?.addEventListener("click", handlers.onSetup);
+  overlay.querySelector("[data-back]")?.addEventListener("click", handlers.onMenu);
+  const nextEl = overlay.querySelector<HTMLButtonElement>("[data-next]");
+  nextEl?.addEventListener("click", () => handlers.onNextRival(nextEl.dataset.next!));
+  const shareEl = overlay.querySelector<HTMLButtonElement>("[data-share]");
+  shareEl?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard?.writeText(opts.shareText);
+      shareEl.textContent = "Copied!";
+    } catch {
+      shareEl.textContent = "Share ready";
+    }
+  });
+}

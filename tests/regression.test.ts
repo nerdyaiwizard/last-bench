@@ -6,6 +6,7 @@ import { parseShot } from "../src/input/command.ts";
 import { powerFromPull, pullFromPointer } from "../src/input/feel.ts";
 import { powerNotch } from "../src/input/keys.ts";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
+import { fire, startMatch, stepMatch } from "../src/match/match.ts";
 import { applyMods, EMPTY_MODS, penById } from "../src/pens/roster.ts";
 import { rayToDeskDist, segmentIntersectsDesk, TEAK } from "../src/physics/edge.ts";
 import { clamp, v, wrapDeg } from "../src/physics/vec2.ts";
@@ -301,6 +302,52 @@ describe("regression guards", () => {
       expect(filters).toContain("highpass");
     } finally {
       Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: prevAC });
+    }
+  });
+
+  it("heavy clack and snap spawn sparks/rings and trigger shake & micro-hitstop (honoring reducedMotion)", () => {
+    const m = startMatch(
+      { spec: penById("metal"), mods: EMPTY_MODS, name: "P1", human: true },
+      { spec: penById("hex"), mods: EMPTY_MODS, name: "P2", human: true },
+      { ...DEFAULT_RULES, hexSnap: true, openingCap: false },
+      false,
+      true,
+    );
+    m.world.pens[0].pos = v(40, 26);
+    m.world.pens[1].pos = v(58, 26);
+    fire(m, { place: { x: 40, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 1 });
+    let sawSnap = false;
+    let sawFreeze = false;
+    let sawShake = false;
+    for (let i = 0; i < 60; i++) {
+      const ev = stepMatch(m, 1 / 120);
+      if (ev.snap) sawSnap = true;
+      if (m.snapFreeze > 0) sawFreeze = true;
+      if (m.hitShake > 0) sawShake = true;
+      if (sawSnap) break;
+    }
+    expect(sawSnap).toBe(true);
+    expect(sawFreeze).toBe(true);
+    expect(sawShake).toBe(true);
+    expect(m.world.sparks.length).toBeGreaterThan(0);
+    expect(m.world.rings.length).toBeGreaterThan(0);
+
+    // Under reducedMotion, snap still happens without freeze or shake
+    const rm = startMatch(
+      { spec: penById("metal"), mods: EMPTY_MODS, name: "P1", human: true },
+      { spec: penById("hex"), mods: EMPTY_MODS, name: "P2", human: true },
+      { ...DEFAULT_RULES, hexSnap: true, openingCap: false },
+      true,
+      true,
+    );
+    rm.world.pens[0].pos = v(40, 26);
+    rm.world.pens[1].pos = v(58, 26);
+    fire(rm, { place: { x: 40, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 1 });
+    for (let i = 0; i < 60; i++) {
+      const ev = stepMatch(rm, 1 / 120);
+      expect(rm.snapFreeze).toBe(0);
+      expect(rm.hitShake).toBe(0);
+      if (ev.snap) break;
     }
   });
 });

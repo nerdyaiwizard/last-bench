@@ -39,6 +39,23 @@ export interface Shard {
   stripe: string;
 }
 
+export interface Spark {
+  pos: Vec2;
+  vel: Vec2;
+  life: number;
+  maxLife: number;
+  color: string;
+  size: number;
+}
+
+export interface ImpactRing {
+  pos: Vec2;
+  life: number;
+  maxLife: number;
+  color: string;
+  maxRadius: number;
+}
+
 export interface PenBody {
   id: 0 | 1;
   spec: PenSpec;
@@ -58,6 +75,8 @@ export interface World {
   pens: [PenBody, PenBody];
   stains: Vec2[];
   shards: Shard[];
+  sparks: Spark[];
+  rings: ImpactRing[];
 }
 
 export interface StepEvent {
@@ -364,7 +383,38 @@ function snapHexPencil(p: PenBody, hitAt: Vec2, w: World, impulse: number): Step
   return { kind: "snap", at: copy(hitAt), heavy: true, impulse };
 }
 
-function stepShards(w: World, dt: number): void {
+function spawnBurst(
+  w: World,
+  at: Vec2,
+  count: number,
+  color: string,
+  speed: number,
+  maxRadius: number,
+): void {
+  if (w.sparks.length > 64) w.sparks.splice(0, w.sparks.length - 48);
+  for (let i = 0; i < count; i++) {
+    const theta = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+    const spd = speed * (0.55 + Math.random() * 0.65);
+    w.sparks.push({
+      pos: copy(at),
+      vel: v(Math.cos(theta) * spd, Math.sin(theta) * spd),
+      life: 0,
+      maxLife: 0.22 + Math.random() * 0.16,
+      color,
+      size: 1.6 + Math.random() * 1.4,
+    });
+  }
+  if (w.rings.length > 12) w.rings.shift();
+  w.rings.push({
+    pos: copy(at),
+    life: 0,
+    maxLife: 0.28,
+    color,
+    maxRadius,
+  });
+}
+
+function stepEffects(w: World, dt: number): void {
   for (let i = w.shards.length - 1; i >= 0; i--) {
     const sh = w.shards[i]!;
     sh.life += dt;
@@ -378,11 +428,28 @@ function stepShards(w: World, dt: number): void {
     sh.vel = scale(sh.vel, drag);
     sh.omega *= drag;
   }
+  for (let i = w.sparks.length - 1; i >= 0; i--) {
+    const sp = w.sparks[i]!;
+    sp.life += dt;
+    if (sp.life >= sp.maxLife) {
+      w.sparks.splice(i, 1);
+      continue;
+    }
+    sp.pos = add(sp.pos, scale(sp.vel, dt));
+    sp.vel = scale(sp.vel, Math.exp(-5.5 * dt));
+  }
+  for (let i = w.rings.length - 1; i >= 0; i--) {
+    const ring = w.rings[i]!;
+    ring.life += dt;
+    if (ring.life >= ring.maxLife) {
+      w.rings.splice(i, 1);
+    }
+  }
 }
 
 export function stepWorld(w: World, dt: number, rules: HouseRules): StepEvent[] {
   const events: StepEvent[] = [];
-  stepShards(w, dt);
+  stepEffects(w, dt);
   const relLin = len(sub(w.pens[0].vel, w.pens[1].vel));
   const tipSpeed =
     Math.abs(w.pens[0].omega) * w.pens[0].spec.length * 0.5 +
@@ -396,11 +463,21 @@ export function stepWorld(w: World, dt: number, rules: HouseRules): StepEvent[] 
     const c = collide(w.pens[0], w.pens[1]);
     if (c) {
       events.push(c);
-      if (c.kind === "ink") w.stains.push(copy(c.at));
+      if (c.kind === "ink") {
+        w.stains.push(copy(c.at));
+        spawnBurst(w, c.at, 10, "#4a8dff", 38, 6.5);
+      } else if (c.heavy) {
+        spawnBurst(w, c.at, 8, "#f4e27a", 34, 5.2);
+      } else if ((c.impulse ?? 0) > 12) {
+        spawnBurst(w, c.at, 4, "#fff2c6", 20, 3.0);
+      }
       if (rules.hexSnap && (c.impulse ?? 0) >= SNAP_IMPULSE) {
         for (const p of w.pens) {
           const snapEv = snapHexPencil(p, c.at, w, c.impulse ?? 0);
-          if (snapEv) events.push(snapEv);
+          if (snapEv) {
+            events.push(snapEv);
+            spawnBurst(w, c.at, 14, "#e7c995", 56, 8.5);
+          }
         }
       }
     }
@@ -438,6 +515,8 @@ export function makeWorld(
     ],
     stains: [],
     shards: [],
+    sparks: [],
+    rings: [],
   };
 }
 

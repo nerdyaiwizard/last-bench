@@ -50,6 +50,8 @@ export interface MatchState {
   practice: boolean;
   practiceOuts: number;
   snapBanner: number;
+  snapFreeze: number;
+  hitShake: number;
 }
 
 export function inspectFoulDetails(
@@ -105,6 +107,8 @@ export function startMatch(
     practice,
     practiceOuts: 0,
     snapBanner: 0,
+    snapFreeze: 0,
+    hitShake: 0,
   };
 }
 
@@ -151,6 +155,11 @@ export function stepMatch(
 ): { clack: boolean; heavy: boolean; ink: boolean; snap: boolean } {
   const flags = { clack: false, heavy: false, ink: false, snap: false };
   if (m.snapBanner > 0) m.snapBanner = Math.max(0, m.snapBanner - dt);
+  if (m.hitShake > 0) m.hitShake = Math.max(0, m.hitShake - dt * 5.2);
+  if (m.snapFreeze > 0) {
+    m.snapFreeze = Math.max(0, m.snapFreeze - dt);
+    return flags;
+  }
   if (m.phase === "cinema" && m.ko) {
     const loser =
       m.ko.loserId === "both"
@@ -165,11 +174,19 @@ export function stepMatch(
         if (e.kind === "clack") {
           flags.clack = true;
           flags.heavy = flags.heavy || e.heavy;
+          if (e.heavy && !m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.55);
         }
-        if (e.kind === "ink") flags.ink = true;
+        if (e.kind === "ink") {
+          flags.ink = true;
+          if (!m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.65);
+        }
         if (e.kind === "snap") {
           flags.snap = true;
           m.snapBanner = 1.6;
+          if (!m.reducedMotion) {
+            m.snapFreeze = 0.055;
+            m.hitShake = 1;
+          }
         }
       }
       if (pairOut(m.world) === "double" && m.ko.kind !== "double") {
@@ -188,17 +205,23 @@ export function stepMatch(
       flags.clack = true;
       flags.heavy = flags.heavy || e.heavy;
       m.lastImpact = e.at;
+      if (e.heavy && !m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.55);
     }
     if (e.kind === "ink") {
       sawCollision = true;
       flags.ink = true;
       m.lastImpact = e.at;
+      if (!m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.65);
     }
     if (e.kind === "snap") {
       sawCollision = true;
       flags.snap = true;
       m.snapBanner = 1.6;
       m.lastImpact = e.at;
+      if (!m.reducedMotion) {
+        m.snapFreeze = 0.055;
+        m.hitShake = 1;
+      }
     }
     if (e.kind === "out" && !sawCollision) {
       m.lastImpact = e.at;
@@ -293,6 +316,8 @@ function resetRound(m: MatchState, opener: 0 | 1): void {
   m.lastImpact = v(m.world.desk.w * 0.5, m.world.desk.d * 0.5);
   m.firstTurnBan = false;
   m.snapBanner = 0;
+  m.snapFreeze = 0;
+  m.hitShake = 0;
 }
 
 export function trySkipKo(m: MatchState): void {

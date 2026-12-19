@@ -4,7 +4,7 @@ import type { Mods } from "../pens/roster.ts";
 import { EMPTY_MODS, penById } from "../pens/roster.ts";
 import { clamp, degToRad, radToDeg, v, wrapDeg } from "../physics/vec2.ts";
 import { rayToDeskDist } from "../physics/edge.ts";
-import { contactPoint, G, type PenBody, type World } from "../physics/world.ts";
+import { clampToHalf, contactPoint, G, type PenBody, type World } from "../physics/world.ts";
 
 export interface BotDef {
   id: string;
@@ -86,8 +86,37 @@ export function botFighter(def: BotDef): Fighter {
   };
 }
 
+/** Returns the next unbeaten rival along the Last Bench ladder, or null when cleared. */
+export function nextRival(beatenBots: string[]): BotDef | null {
+  return BOTS.find((b) => !beatenBots.includes(b.id)) ?? null;
+}
+
 export function botShot(def: BotDef, me: PenBody, them: PenBody, world: World): ShotCommand {
-  const grab = contactPoint(me, def.contactT);
+  // Personality-driven tactical placement inside the bot's legal half.
+  let place = { x: me.pos.x, y: me.pos.y };
+  const margin = me.spec.length * 0.35;
+  if (def.id === "monitor") {
+    // Monitor cautiously pulls back toward the safest vertical center away from the back lip.
+    const safeX = Math.min(world.desk.w * 0.72, Math.max(world.desk.w * 0.62, me.pos.x - 6));
+    const safeY = me.pos.y + (world.desk.d * 0.5 - me.pos.y) * 0.45;
+    place = clampToHalf(v(safeX, safeY), me.id, world.desk, margin);
+  } else if (def.id === "nephew") {
+    // Sir's Nephew steps closer to the midline to bully with Steel Clone mass.
+    const bullyX = Math.max(world.desk.w * 0.58, me.pos.x - 5);
+    const bullyY = me.pos.y + (them.pos.y - me.pos.y) * 0.35;
+    place = clampToHalf(v(bullyX, bullyY), me.id, world.desk, margin);
+  } else if (def.id === "pinky") {
+    // Pinky slightly aligns horizontally for delicate lip-dink angles.
+    const yShift = clamp((them.pos.y - me.pos.y) * 0.2, -3.5, 3.5);
+    place = clampToHalf(v(me.pos.x, me.pos.y + yShift), me.id, world.desk, margin);
+  } else if (def.id === "bunty") {
+    // Bunty shifts slightly off-axis with his taped-up barrel.
+    const yOff = me.pos.y > world.desk.d * 0.5 ? -2.2 : 2.2;
+    place = clampToHalf(v(Math.max(world.desk.w * 0.6, me.pos.x - 2), me.pos.y + yOff), me.id, world.desk, margin);
+  }
+
+  const shiftedMe: PenBody = { ...me, pos: place };
+  const grab = contactPoint(shiftedMe, def.contactT);
   const dx = them.pos.x - grab.x;
   const dy = them.pos.y - grab.y;
   const dist = Math.hypot(dx, dy);
@@ -97,7 +126,7 @@ export function botShot(def: BotDef, me: PenBody, them: PenBody, world: World): 
   let power = def.power;
   if (def.id !== "golu") {
     const dir = v(Math.cos(degToRad(aimDeg)), Math.sin(degToRad(aimDeg)));
-    const edgeDist = rayToDeskDist(me.pos, dir, world.desk);
+    const edgeDist = rayToDeskDist(place, dir, world.desk);
     const desiredTravel = Math.min(edgeDist - 6, dist + 14);
     const vNeeded = Math.sqrt(Math.max(0, 2 * me.spec.friction * G * Math.max(8, desiredTravel)));
     const smartPower = vNeeded / me.spec.maxSpeed;
@@ -105,7 +134,7 @@ export function botShot(def: BotDef, me: PenBody, them: PenBody, world: World): 
     power = clamp(def.power * 0.35 + smartPower * 0.65, 0.22, 0.95);
   }
   return {
-    place: { x: me.pos.x, y: me.pos.y },
+    place,
     yawDeg: wrapDeg(radToDeg(me.angle)),
     contactT: def.contactT,
     aimDeg,

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { BOTS, botFighter, botShot } from "../src/bots/bots.ts";
+import { BOTS, botFighter, botShot, nextRival } from "../src/bots/bots.ts";
+import { cleanName, esc } from "../src/ui/escape.ts";
+import { recordMatchResult } from "../src/storage/box.ts";
 import { startKo, stepKo } from "../src/cinema/ko.ts";
 import { OPENING_POWER_CAP } from "../src/input/command.ts";
 import {
@@ -297,5 +299,68 @@ describe("box storage edge cases", () => {
         value: prevStorage,
       });
     }
+  });
+
+  it("tracks W/L stats, streak, bestStreak, and Bench Ladder progression safely", () => {
+    const prevStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, val: string) => store.set(k, val),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    try {
+      const box = loadBox();
+      expect(nextRival(box.beatenBots)?.id).toBe("golu");
+      recordMatchResult(box, true, "golu");
+      recordMatchResult(box, true, "pinky");
+      recordMatchResult(box, true, "pinky"); // duplicate ignored
+      expect(box.wins).toBe(3);
+      expect(box.streak).toBe(3);
+      expect(box.bestStreak).toBe(3);
+      expect(box.beatenBots).toEqual(["golu", "pinky"]);
+      expect(nextRival(box.beatenBots)?.id).toBe("bunty");
+
+      recordMatchResult(box, false, "bunty");
+      expect(box.losses).toBe(1);
+      expect(box.streak).toBe(0);
+      expect(box.bestStreak).toBe(3);
+
+      recordMatchResult(box, true, "bunty");
+      recordMatchResult(box, true, "monitor");
+      recordMatchResult(box, true, "nephew");
+      expect(nextRival(box.beatenBots)).toBeNull();
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
+  });
+
+  it("tactical bot placement stays inside legal half and differs by personality", () => {
+    const w = makeWorld(penById("045"), penById("gripper"), EMPTY_MODS, EMPTY_MODS);
+    w.pens[1].pos = v(82, 42);
+    const mon = botShot(BOTS.find((b) => b.id === "monitor")!, w.pens[1], w.pens[0], w);
+    expect(mon.place.x).toBeLessThan(82);
+    expect(mon.place.x).toBeGreaterThan(TEAK.w / 2);
+    expect(mon.place.y).toBeLessThan(42);
+
+    const w2 = makeWorld(penById("045"), penById("metal"), EMPTY_MODS, EMPTY_MODS);
+    w2.pens[1].pos = v(78, 26);
+    const neph = botShot(BOTS.find((b) => b.id === "nephew")!, w2.pens[1], w2.pens[0], w2);
+    expect(neph.place.x).toBeLessThan(78);
+    expect(neph.place.x).toBeGreaterThan(TEAK.w / 2);
+  });
+
+  it("escapes HTML safely and clamps player display names", () => {
+    expect(esc(`<img src=x onerror="alert('1')">`)).toBe(
+      "&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;",
+    );
+    expect(cleanName("   ", "P1")).toBe("P1");
+    expect(cleanName("SuperLongPlayerNameHere", "P1")).toHaveLength(16);
   });
 });

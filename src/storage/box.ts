@@ -1,6 +1,8 @@
 import { EMPTY_MODS, isValidPenId, type Mods } from "../pens/roster.ts";
+import { cleanName } from "../ui/escape.ts";
 
 const KEY = "last-bench-geometry-box-v1";
+const KNOWN_BOT_IDS = new Set(["golu", "pinky", "bunty", "monitor", "nephew"]);
 
 export interface BoxSave {
   owned: string[];
@@ -8,6 +10,13 @@ export interface BoxSave {
   mods: Record<string, Mods>;
   reducedMotion: boolean;
   muted: boolean;
+  wins: number;
+  losses: number;
+  streak: number;
+  bestStreak: number;
+  beatenBots: string[];
+  p1Name: string;
+  p2Name: string;
 }
 
 const STARTER_PENS = ["stick10", "hex", "045"];
@@ -19,6 +28,13 @@ function defaultBox(): BoxSave {
     mods: {},
     reducedMotion: false,
     muted: false,
+    wins: 0,
+    losses: 0,
+    streak: 0,
+    bestStreak: 0,
+    beatenBots: [],
+    p1Name: "P1",
+    p2Name: "P2",
   };
 }
 
@@ -34,6 +50,11 @@ function sanitizeMods(raw: unknown): Mods {
     rubber: Boolean(r.rubber),
     extraRefill: Boolean(r.extraRefill),
   };
+}
+
+function nonNegInt(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
 }
 
 export function loadBox(): BoxSave {
@@ -54,12 +75,29 @@ export function loadBox(): BoxSave {
         if (isValidPenId(id)) mods[id] = sanitizeMods(m);
       }
     }
+    const beatenRaw = Array.isArray(p.beatenBots) ? p.beatenBots : [];
+    const beatenBots = [
+      ...new Set(
+        beatenRaw.filter((id): id is string => typeof id === "string" && KNOWN_BOT_IDS.has(id)),
+      ),
+    ];
+    const wins = nonNegInt(p.wins);
+    const losses = nonNegInt(p.losses);
+    const streak = nonNegInt(p.streak);
+    const bestStreak = Math.max(streak, nonNegInt(p.bestStreak));
     return {
       owned: safeOwned,
       equipped,
       mods,
       reducedMotion: Boolean(p.reducedMotion),
       muted: Boolean(p.muted),
+      wins,
+      losses,
+      streak,
+      bestStreak,
+      beatenBots,
+      p1Name: typeof p.p1Name === "string" ? cleanName(p.p1Name, "P1") : "P1",
+      p2Name: typeof p.p2Name === "string" ? cleanName(p.p2Name, "P2") : "P2",
     };
   } catch {
     return defaultBox();
@@ -89,6 +127,22 @@ export function losePen(box: BoxSave, id: string): BoxSave {
   if (box.owned.length <= 1) return box;
   box.owned = box.owned.filter((x) => x !== id);
   if (box.equipped === id) box.equipped = box.owned[0]!;
+  saveBox(box);
+  return box;
+}
+
+export function recordMatchResult(box: BoxSave, won: boolean, botId?: string): BoxSave {
+  if (won) {
+    box.wins += 1;
+    box.streak += 1;
+    if (box.streak > box.bestStreak) box.bestStreak = box.streak;
+    if (botId && KNOWN_BOT_IDS.has(botId) && !box.beatenBots.includes(botId)) {
+      box.beatenBots.push(botId);
+    }
+  } else {
+    box.losses += 1;
+    box.streak = 0;
+  }
   saveBox(box);
   return box;
 }

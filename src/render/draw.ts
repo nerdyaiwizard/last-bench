@@ -31,6 +31,7 @@ export function layoutCam(
   deskD: number,
   seat: number,
   ko: KoState | null,
+  hitShake = 0,
 ): Cam {
   const padX = Math.min(w, h) * 0.08;
   const padTop = Math.max(104, h * 0.16);
@@ -46,6 +47,9 @@ export function layoutCam(
     const focus = rotateAroundDesk(ko.camera, deskW, deskD, seat);
     ox = w / 2 - focus.x * s + (Math.random() - 0.5) * ko.shake * 10;
     oy = h / 2 - focus.y * s + (Math.random() - 0.5) * ko.shake * 10;
+  } else if (hitShake > 0.01) {
+    ox += (Math.random() - 0.5) * hitShake * 8;
+    oy += (Math.random() - 0.5) * hitShake * 8;
   }
   return { ox, oy, s, seat, cx, cy };
 }
@@ -72,35 +76,9 @@ export function toWorld(cam: Cam, p: Vec2, deskW: number, deskD: number): Vec2 {
   return rotateAroundDesk(q, deskW, deskD, -cam.seat);
 }
 
-function teak(ctx: CanvasRenderingContext2D, cam: Cam, dw: number, dd: number): void {
-  const corners = [
-    toScreen(cam, v(0, 0), dw, dd),
-    toScreen(cam, v(dw, 0), dw, dd),
-    toScreen(cam, v(dw, dd), dw, dd),
-    toScreen(cam, v(0, dd), dw, dd),
-  ];
+let teakCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 
-  // Floor drop shadow beneath the desk
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(corners[0]!.x + 10, corners[0]!.y + 18);
-  for (let i = 1; i < 4; i++) ctx.lineTo(corners[i]!.x + 10, corners[i]!.y + 18);
-  ctx.closePath();
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  ctx.fill();
-  ctx.restore();
-
-  // Rotate local context to paint wood grain cleanly with the desk
-  const center = toScreen(cam, v(dw / 2, dd / 2), dw, dd);
-  const w = dw * cam.s;
-  const h = dd * cam.s;
-  ctx.save();
-  ctx.translate(center.x, center.y);
-  ctx.rotate(cam.seat * Math.PI);
-
-  const x = -w / 2;
-  const y = -h / 2;
-
+function paintTeakSurface(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, s: number): void {
   const g = ctx.createLinearGradient(x, y, x + w, y + h);
   g.addColorStop(0, "#cc964e");
   g.addColorStop(0.45, "#a56a32");
@@ -141,23 +119,74 @@ function teak(ctx: CanvasRenderingContext2D, cam: Cam, dw: number, dd: number): 
   ctx.restore();
 
   // Outer carved desk border
+  const bw = Math.max(3, s * 0.45);
   ctx.strokeStyle = "#46260d";
-  ctx.lineWidth = Math.max(3, cam.s * 0.45);
-  ctx.strokeRect(x, y, w, h);
+  ctx.lineWidth = bw;
+  ctx.strokeRect(x + bw * 0.5, y + bw * 0.5, w - bw, h - bw);
   ctx.strokeStyle = "rgba(255,220,170,0.22)";
   ctx.lineWidth = 1;
-  ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+  ctx.strokeRect(x + bw + 1, y + bw + 1, w - bw * 2 - 2, h - bw * 2 - 2);
 
   // Midline chalk dash
   ctx.strokeStyle = "rgba(255,255,255,0.22)";
   ctx.lineWidth = 1.5;
   ctx.setLineDash([7, 8]);
   ctx.beginPath();
-  ctx.moveTo(0, y + 4);
-  ctx.lineTo(0, y + h - 4);
+  ctx.moveTo(x + w / 2, y + 6);
+  ctx.lineTo(x + w / 2, y + h - 6);
   ctx.stroke();
   ctx.setLineDash([]);
+}
 
+function getTeakCanvas(w: number, h: number, s: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const dpr = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 2);
+  const pw = Math.max(1, Math.round(w * dpr));
+  const ph = Math.max(1, Math.round(h * dpr));
+  const key = `${pw}x${ph}@${dpr}`;
+  if (teakCache && teakCache.key === key) return teakCache.canvas;
+  const off = document.createElement("canvas");
+  off.width = pw;
+  off.height = ph;
+  const octx = off.getContext("2d");
+  if (!octx) return null;
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  paintTeakSurface(octx, 0, 0, w, h, s);
+  teakCache = { key, canvas: off };
+  return off;
+}
+
+function teak(ctx: CanvasRenderingContext2D, cam: Cam, dw: number, dd: number): void {
+  const corners = [
+    toScreen(cam, v(0, 0), dw, dd),
+    toScreen(cam, v(dw, 0), dw, dd),
+    toScreen(cam, v(dw, dd), dw, dd),
+    toScreen(cam, v(0, dd), dw, dd),
+  ];
+
+  // Floor drop shadow beneath the desk
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(corners[0]!.x + 10, corners[0]!.y + 18);
+  for (let i = 1; i < 4; i++) ctx.lineTo(corners[i]!.x + 10, corners[i]!.y + 18);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fill();
+  ctx.restore();
+
+  // Blit cached teak surface (avoids re-stroking 12 wood-grain beziers + gradients every frame)
+  const center = toScreen(cam, v(dw / 2, dd / 2), dw, dd);
+  const w = dw * cam.s;
+  const h = dd * cam.s;
+  const cached = getTeakCanvas(w, h, cam.s);
+  ctx.save();
+  ctx.translate(center.x, center.y);
+  ctx.rotate(cam.seat * Math.PI);
+  if (cached) {
+    ctx.drawImage(cached, -w / 2, -h / 2, w, h);
+  } else {
+    paintTeakSurface(ctx, -w / 2, -h / 2, w, h, cam.s);
+  }
   ctx.restore();
 }
 
@@ -424,6 +453,33 @@ export function drawMatch(
 
   for (const pen of m.world.pens) drawPen(ctx, cam, pen, dw, dd);
 
+  // Expanding shockwave rings on clacks/snaps
+  for (const ring of m.world.rings) {
+    const t = Math.min(1, ring.life / ring.maxLife);
+    const pt = toScreen(cam, ring.pos, dw, dd);
+    ctx.save();
+    ctx.globalAlpha = (1 - t) * 0.78;
+    ctx.strokeStyle = ring.color;
+    ctx.lineWidth = Math.max(1.2, (1 - t) * 3.5);
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, (0.6 + t * ring.maxRadius) * cam.s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Impact sparks / ink droplets / wood splinters
+  for (const sp of m.world.sparks) {
+    const t = Math.min(1, sp.life / sp.maxLife);
+    const pt = toScreen(cam, sp.pos, dw, dd);
+    ctx.save();
+    ctx.globalAlpha = 1 - t;
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, Math.max(1.2, sp.size * (1 - t * 0.45)), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   const actor = m.world.pens[m.turn];
   if ((m.phase === "place" || m.phase === "aim") && !actor.out) {
     if (hud.pullLine) {
@@ -519,6 +575,39 @@ function drawAimGhost(
     ctx.beginPath();
     ctx.arc(onPen.x, onPen.y, 9, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Predicted opponent knockback deflection arrow (blends contact normal with shot heading).
+    const sep = sub(them.pos, hit.pa);
+    const sepLen = len(sep);
+    const normSep = sepLen > 1e-5 ? scale(sep, 1 / sepLen) : dir;
+    const rawDefl = add(scale(normSep, 0.55), scale(dir, 0.45));
+    const deflLen = len(rawDefl) || 1;
+    const deflDir = scale(rawDefl, 1 / deflLen);
+    const themEdge = rayToDeskDist(them.pos, deflDir, m.world.desk);
+    const massRatio = actor.spec.mass / (actor.spec.mass + them.spec.mass);
+    const deflDist = Math.min(26, Math.max(8, travel * massRatio * 0.72));
+    const deflEndWorld = add(them.pos, scale(deflDir, deflDist));
+    const deflStart = toScreen(cam, them.pos, dw, dd);
+    const deflEnd = toScreen(cam, deflEndWorld, dw, dd);
+    const mayKo = deflDist > themEdge;
+    ctx.strokeStyle = mayKo ? "#ff7a6b" : "#7dffb2";
+    ctx.fillStyle = mayKo ? "#ff7a6b" : "#7dffb2";
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(deflStart.x, deflStart.y);
+    ctx.lineTo(deflEnd.x, deflEnd.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Crisp arrowhead pointing along predicted knockback
+    const ang = Math.atan2(deflEnd.y - deflStart.y, deflEnd.x - deflStart.x);
+    const head = 8;
+    ctx.beginPath();
+    ctx.moveTo(deflEnd.x, deflEnd.y);
+    ctx.lineTo(deflEnd.x - head * Math.cos(ang - 0.5), deflEnd.y - head * Math.sin(ang - 0.5));
+    ctx.lineTo(deflEnd.x - head * Math.cos(ang + 0.5), deflEnd.y - head * Math.sin(ang + 0.5));
+    ctx.closePath();
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -558,6 +647,11 @@ function drawHud(
     ctx.font = "600 12px ui-monospace, Consolas, monospace";
     ctx.fillStyle = "#7dffb2";
     ctx.fillText(`PRACTICE · ${m.practiceOuts} out${m.practiceOuts === 1 ? "" : "s"}`, sx, 26);
+  } else {
+    sx += ctx.measureText(rightLabel).width + 14;
+    ctx.font = "600 11px ui-monospace, Consolas, monospace";
+    ctx.fillStyle = "rgba(232,226,200,0.55)";
+    ctx.fillText(`BO${m.rules.bestOf}`, sx, 25);
   }
 
   const phaseLabel =

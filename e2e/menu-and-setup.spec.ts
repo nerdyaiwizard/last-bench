@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { trackErrors } from "./helpers.ts";
+import { getHudText, observeCanvasHud, trackErrors, waitFrames } from "./helpers.ts";
 
 test.describe("Menu and Geometry Box setup", () => {
   test("loads menu cleanly with all 3 modes and keyboard accessibility", async ({ page }) => {
@@ -74,7 +74,7 @@ test.describe("Menu and Geometry Box setup", () => {
     await page.getByRole("button", { name: "Pass & Play" }).click();
 
     await expect(page.getByRole("button", { name: /Steel Clone/i })).toBeEnabled();
-    await expect(page.getByRole("heading", { name: "Player 2 pen" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Players & P2 setup/i })).toBeVisible();
     await page.locator("#p2pen").selectOption("metal");
     await expect(page.locator("#p2pen")).toHaveValue("metal");
 
@@ -133,6 +133,72 @@ test.describe("Menu and Geometry Box setup", () => {
     await bot.focus();
     await page.keyboard.press("ArrowDown");
     await expect(bot).toHaveValue("pinky");
+    tracker.assertClean();
+  });
+
+  test("Best of 3 / 5 selector persists across pen switch and shows on HUD", async ({ page }) => {
+    await observeCanvasHud(page);
+    const tracker = trackErrors(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Vs last bench" }).click();
+
+    await page.locator("#bestof").selectOption("5");
+    await page.getByRole("button", { name: /Stick 10/i }).click();
+    await expect(page.locator("#bestof")).toHaveValue("5");
+
+    await page.getByRole("button", { name: "Sit down" }).click();
+    await waitFrames(page, 4);
+    expect(await getHudText(page)).toContain("BO5");
+    tracker.assertClean();
+  });
+
+  test("Bench ladder selects rival and Menu renders persisted stats", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "last-bench-geometry-box-v1",
+        JSON.stringify({
+          owned: ["stick10", "hex", "045"],
+          equipped: "045",
+          mods: {},
+          reducedMotion: false,
+          muted: false,
+          wins: 4,
+          losses: 1,
+          streak: 2,
+          bestStreak: 3,
+          beatenBots: ["golu"],
+          p1Name: "Raju",
+          p2Name: "Bunty",
+        }),
+      );
+    });
+    await page.goto("/");
+    await expect(page.getByText("4–1")).toBeVisible();
+    await expect(page.getByText("1/5")).toBeVisible();
+
+    await page.getByRole("button", { name: "Vs last bench" }).click();
+    await expect(page.getByRole("heading", { name: "Bench ladder (1/5)" })).toBeVisible();
+    await page.getByRole("button", { name: /4\. Monitor/i }).click();
+    await expect(page.locator("#bot")).toHaveValue("monitor");
+    tracker.assertClean();
+  });
+
+  test("Pass & Play custom names are XSS-safe and P2 Jugaad coin is inspected", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Pass & Play" }).click();
+
+    await page.locator("#p1name").fill("<img src=x>");
+    await page.locator("#p2name").fill("Bunty");
+    await page.locator("#p2_coin").check();
+    await page.locator("#original").check();
+    await page.getByRole("button", { name: "Sit down" }).click();
+
+    await expect(page.getByRole("heading", { name: "Cheat hai" })).toBeVisible();
+    await expect(page.getByText(/Bunty: Coin in barrel breaks Original Pens Only/i)).toBeVisible();
+    await expect(page.locator("#overlay img")).toHaveCount(0);
+    await expect(page.getByText("<img src=x>")).toBeVisible();
     tracker.assertClean();
   });
 });

@@ -1,5 +1,5 @@
 import { BenchAudio, haptic } from "./audio/sfx.ts";
-import { BOTS, botFighter, botShot } from "./bots/bots.ts";
+import { BOTS, botFighter, botShot, nextRival } from "./bots/bots.ts";
 import {
   clampContact,
   parseShot,
@@ -23,7 +23,6 @@ import {
 import {
   CONTACT_PRESETS,
   defaultAimDeg,
-  KEY_HELP,
   powerNotch,
   SCROLL_KEYS,
 } from "./input/keys.ts";
@@ -41,14 +40,28 @@ import {
   type MatchState,
 } from "./match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "./match/rules.ts";
-import { EMPTY_MODS, ROSTER, penById, type Mods } from "./pens/roster.ts";
+import { EMPTY_MODS, penById, type Mods } from "./pens/roster.ts";
 import { radToDeg, wrapDeg, type Vec2 } from "./physics/vec2.ts";
 import { contactPoint } from "./physics/world.ts";
 import { drawMatch, layoutCam, toWorld, type AimPreview, type Cam } from "./render/draw.ts";
-import { loadBox, losePen, modsFor, saveBox, winPen, type BoxSave } from "./storage/box.ts";
+import {
+  loadBox,
+  losePen,
+  modsFor,
+  recordMatchResult,
+  saveBox,
+  winPen,
+  type BoxSave,
+} from "./storage/box.ts";
+import {
+  readSetupValues,
+  renderMenu,
+  renderResult,
+  renderSetup,
+  type Mode,
+} from "./ui/screens.ts";
 
 type Screen = "menu" | "setup" | "play" | "result";
-type Mode = "practice" | "pass" | "bot";
 type DragMode = "none" | "place" | "aim";
 
 const DT = 1 / 120;
@@ -67,6 +80,7 @@ export class Game {
   private rules: HouseRules = { ...DEFAULT_RULES };
   private botId = "golu";
   private p2PenId = "stick10";
+  private p2Mods: Mods = { ...EMPTY_MODS };
   private cam: Cam = { ox: 0, oy: 0, s: 1, seat: 0, cx: 0, cy: 0 };
   private viewW = 800;
   private viewH = 600;
@@ -100,6 +114,7 @@ export class Game {
     if (!ctx) throw new Error("2D canvas context unavailable");
     this.ctx = ctx;
     this.audio.muted = this.box.muted;
+    this.botId = nextRival(this.box.beatenBots)?.id ?? BOTS[0]!.id;
     this.bind();
     const boot = new URLSearchParams(location.search).get("play");
     if (boot === "practice" || boot === "pass" || boot === "bot") {
@@ -122,7 +137,7 @@ export class Game {
     return {
       spec: penById(id),
       mods: modsFor(this.box, id),
-      name: this.mode === "pass" ? "P1" : "You",
+      name: this.mode === "pass" ? this.box.p1Name : "You",
       human: true,
     };
   }
@@ -146,9 +161,14 @@ export class Game {
     );
   }
 
+  private isPortraitBlocked(): boolean {
+    return window.matchMedia?.("(orientation: portrait) and (max-width: 820px)").matches ?? false;
+  }
+
   private bind(): void {
     const sig = { signal: this.ac.signal };
     window.addEventListener("keydown", (e) => {
+      if (this.isPortraitBlocked()) return;
       if (this.screen === "setup") {
         if (e.code === "Escape") {
           this.readSetup();
@@ -264,7 +284,6 @@ export class Game {
       this.begin();
       return;
     }
-    // Tap Left/Right applies exactly one crisp snapped step without softAim magnetic lockup.
     if (e.code === "ArrowLeft" && !e.repeat) {
       this.enterAim();
       if (this.aim) this.aim.aimDeg = snapAim(this.aim.aimDeg - step, prec);
@@ -357,7 +376,6 @@ export class Game {
       return;
     }
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    // Ignore secondary touches while an active drag is already captured.
     if (this.pointerId !== null) return;
 
     const p = this.cssPoint(e);
@@ -368,7 +386,6 @@ export class Game {
     const distBody = Math.hypot(world.x - pen.pos.x, world.y - pen.pos.y);
 
     if (distBead <= BEAD_GRAB_R) {
-      // Grabbing the yellow contact bead starts a slingshot pull-to-aim & power flick.
       this.dragMode = "aim";
       this.pointerId = e.pointerId;
       this.canvas.setPointerCapture(e.pointerId);
@@ -377,7 +394,6 @@ export class Game {
       return;
     }
     if (distBody <= GRAB_R) {
-      // Grabbing the pen barrel drags it cleanly anywhere on your half without accidentally firing.
       this.dragMode = "place";
       this.pointerId = e.pointerId;
       this.canvas.setPointerCapture(e.pointerId);
@@ -386,7 +402,6 @@ export class Game {
       this.pullLine = null;
       return;
     }
-    // Clicking empty desk aims TOWARD the clicked point.
     this.enterAim();
     if (this.aim) {
       const fwd = { x: world.x - grab.x, y: world.y - grab.y };
@@ -398,17 +413,33 @@ export class Game {
   }
 
   private onMove(e: PointerEvent): void {
-    if (this.dragMode === "none" || e.pointerId !== this.pointerId || !this.match) return;
+    if (!this.match) return;
+    const p = this.cssPoint(e);
+    const world = toWorld(this.cam, p, this.match.world.desk.w, this.match.world.desk.d);
+    if (this.dragMode === "none") {
+      if (this.screen === "play" && this.match.fighters[this.match.turn].human && canAct(this.match)) {
+        const pen = livePen(this.match);
+        const grab = contactPoint(pen, this.contactT);
+        const distBead = Math.hypot(world.x - grab.x, world.y - grab.y);
+        const distBody = Math.hypot(world.x - pen.pos.x, world.y - pen.pos.y);
+        this.canvas.style.cursor =
+          distBead <= BEAD_GRAB_R ? "grab" : distBody <= GRAB_R ? "move" : "crosshair";
+      } else {
+        this.canvas.style.cursor = "default";
+      }
+      return;
+    }
+    if (e.pointerId !== this.pointerId) return;
     if (!canAct(this.match)) {
       this.onCancel(e);
       return;
     }
-    const p = this.cssPoint(e);
-    const world = toWorld(this.cam, p, this.match.world.desk.w, this.match.world.desk.d);
     if (this.dragMode === "place") {
+      this.canvas.style.cursor = "move";
       setPlace(this.match, world);
       return;
     }
+    this.canvas.style.cursor = "grabbing";
     const pen = livePen(this.match);
     const grab = contactPoint(pen, this.contactT);
     const back = { x: grab.x - world.x, y: grab.y - world.y };
@@ -474,8 +505,7 @@ export class Game {
   };
 
   private tick(dt: number): void {
-    if (this.screen !== "play" || !this.match) return;
-    // Ease camera seat rotation only in Pass & Play (keeps desk stable in solo/practice).
+    if (this.screen !== "play" || !this.match || this.isPortraitBlocked()) return;
     this.seatTarget = this.mode === "pass" ? this.match.turn : 0;
     const seatBlend = 1 - Math.exp(-7 * dt);
     this.cam.seat += (this.seatTarget - this.cam.seat) * seatBlend;
@@ -505,12 +535,8 @@ export class Game {
         if (this.aim) this.aim.power = Math.min(1, this.aim.power + CHARGE_PER_SEC * dt);
       }
       if (this.aim) {
-        if (this.keys.has("ArrowLeft")) {
-          this.aim.aimDeg = wrapDeg(this.aim.aimDeg - aimDps * dt);
-        }
-        if (this.keys.has("ArrowRight")) {
-          this.aim.aimDeg = wrapDeg(this.aim.aimDeg + aimDps * dt);
-        }
+        if (this.keys.has("ArrowLeft")) this.aim.aimDeg = wrapDeg(this.aim.aimDeg - aimDps * dt);
+        if (this.keys.has("ArrowRight")) this.aim.aimDeg = wrapDeg(this.aim.aimDeg + aimDps * dt);
         if (this.keys.has("ArrowUp") || this.keys.has("Equal") || this.keys.has("NumpadAdd")) {
           this.aim.power = Math.min(1, this.aim.power + powerStep);
         }
@@ -572,6 +598,7 @@ export class Game {
       this.match.world.desk.d,
       this.cam.seat,
       this.match.ko,
+      this.match.hitShake,
     );
     drawMatch(this.ctx, this.match, this.cam, this.aim, this.contactT, this.viewW, this.viewH, {
       charging: this.charging,
@@ -606,156 +633,96 @@ export class Game {
     });
   }
 
-  private menu(): void {
-    this.screen = "menu";
-    this.match = null;
+  private resetTransient(): void {
     this.aim = null;
     this.charging = false;
     this.dragMode = "none";
     this.pullLine = null;
     this.pointerId = null;
+    this.botWait = 0;
     this.keys.clear();
+  }
+
+  private menu(): void {
+    this.screen = "menu";
+    this.match = null;
+    this.resetTransient();
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
-    this.overlay.innerHTML = `
-      <div class="panel home">
-        <p class="chalk">Class 8-B · Last bench · Period 6</p>
-        <h1>LAST BENCH</h1>
-        <p class="tag">Two pens. One teak desk. Pull the yellow bead to flick, drag the barrel to place, send theirs to the floor.</p>
-        <div class="col">
-          <button data-go="practice">Practice desk</button>
-          <button data-go="pass">Pass &amp; Play</button>
-          <button data-go="bot">Vs last bench</button>
-        </div>
-        <p class="hint">${KEY_HELP}</p>
-      </div>`;
-    this.overlay.querySelectorAll("button").forEach((b) => {
-      b.addEventListener("click", () => {
-        this.audio.resume();
-        const go = (b as HTMLButtonElement).dataset.go;
-        if (go === "practice" || go === "pass" || go === "bot") this.setup(go);
-      });
+    renderMenu(this.overlay, this.box, (go) => {
+      this.audio.resume();
+      this.setup(go);
     });
   }
 
   private setup(mode: Mode): void {
     this.mode = mode;
     this.screen = "setup";
-    this.charging = false;
-    this.dragMode = "none";
-    this.pullLine = null;
-    this.pointerId = null;
+    this.resetTransient();
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
-
-    const bots = BOTS.map(
-      (b) => `<option value="${b.id}" ${b.id === this.botId ? "selected" : ""}>${b.name} — ${b.blurb}</option>`,
-    ).join("");
-    const p2Pens = ROSTER.map(
-      (p) => `<option value="${p.id}" ${p.id === this.p2PenId ? "selected" : ""}>${p.name} — ${p.blurb}</option>`,
-    ).join("");
-
-    const pens = ROSTER.map((p) => {
-      const owned = this.box.owned.includes(p.id);
-      const locked = mode === "bot" && !owned;
-      const badge = locked ? `<span class="pen-badge">Win it</span>` : owned && mode === "bot" ? `<span class="pen-badge">Owned</span>` : "";
-      return `<button class="pen ${this.box.equipped === p.id ? "on" : ""}" data-pen="${p.id}" ${locked ? "disabled" : ""}>
-        <div class="pen-head"><strong>${p.name}</strong>${badge}</div>
-        <span>${p.blurb}</span>
-        <em>${p.vice}</em>
-      </button>`;
-    }).join("");
-
-    const mods: Mods = modsFor(this.box, this.box.equipped);
-    this.overlay.innerHTML = `
-      <div class="panel setup">
-        <button class="back" data-back>← corridor</button>
-        <h2>Geometry box</h2>
-        <div class="pens">${pens}</div>
-        ${mode === "bot" ? `<p class="hint">Win a locked pen by beating its owner with <strong>Winner keeps the pen</strong> enabled — or test every pen freely in Practice &amp; Pass &amp; Play.</p>` : ""}
-        <h3>Jugaad</h3>
-        <div class="mods">
-          <label>Tape (${mods.tape}) <input id="tape" type="range" min="0" max="3" step="1" value="${mods.tape}"></label>
-          <label><input id="cap" type="checkbox" ${mods.doubleCap ? "checked" : ""}> Double cap</label>
-          <label><input id="coin" type="checkbox" ${mods.coin ? "checked" : ""}> Coin in barrel</label>
-          <label><input id="rubber" type="checkbox" ${mods.rubber ? "checked" : ""}> Rubber band</label>
-          <label><input id="refill" type="checkbox" ${mods.extraRefill ? "checked" : ""}> Extra refill</label>
-        </div>
-        <h3>House rules</h3>
-        <div class="mods">
-          <label><input id="centre" type="checkbox" ${this.rules.centreOut ? "checked" : ""}> Centre-out</label>
-          <label><input id="capflick" type="checkbox" ${this.rules.openingCap ? "checked" : ""}> Opening flick capped (42%)</label>
-          <label><input id="firstko" type="checkbox" ${this.rules.firstTurnKoBan ? "checked" : ""}> No first-turn KO</label>
-          <label><input id="nometal" type="checkbox" ${this.rules.noMetal ? "checked" : ""}> No metal</label>
-          <label><input id="original" type="checkbox" ${this.rules.originalOnly ? "checked" : ""}> Original only (no coin)</label>
-          <label><input id="keeps" type="checkbox" ${this.rules.winnerKeeps ? "checked" : ""}> Winner keeps the pen</label>
-          <label><input id="hexsnap" type="checkbox" ${this.rules.hexSnap ? "checked" : ""}> Hex pencil snap</label>
-          <label><input id="motion" type="checkbox" ${this.box.reducedMotion ? "checked" : ""}> Reduced KO motion</label>
-        </div>
-        ${mode === "bot" ? `<h3>Opposite bench</h3><select id="bot">${bots}</select>` : ""}
-        ${mode === "pass" ? `<h3>Player 2 pen</h3><select id="p2pen">${p2Pens}</select>` : ""}
-        <button class="go" data-start>Sit down</button>
-      </div>`;
-
-    this.overlay.querySelector("[data-back]")!.addEventListener("click", () => {
-      this.readSetup();
-      this.menu();
-    });
-    const tapeInput = this.overlay.querySelector<HTMLInputElement>("#tape");
-    tapeInput?.addEventListener("input", () => {
-      const label = tapeInput.parentElement;
-      if (label && label.firstChild) label.firstChild.textContent = `Tape (${tapeInput.value}) `;
-    });
-    this.overlay.querySelectorAll("[data-pen]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const nextId = (btn as HTMLElement).dataset.pen!;
-        if (this.mode === "bot" && !this.box.owned.includes(nextId)) return;
-        // Persist current mods/rules/selections before switching pens so nothing is lost.
-        this.readSetup();
-        this.box.equipped = nextId;
-        saveBox(this.box);
-        this.setup(mode);
-      });
-    });
-    this.overlay.querySelector("[data-start]")!.addEventListener("click", () => {
-      this.audio.resume();
-      this.readSetup();
-      this.begin();
-    });
+    renderSetup(
+      this.overlay,
+      {
+        mode,
+        box: this.box,
+        rules: this.rules,
+        botId: this.botId,
+        p2PenId: this.p2PenId,
+        p2Mods: this.p2Mods,
+      },
+      modsFor(this.box, this.box.equipped),
+      {
+        onBack: () => {
+          this.readSetup();
+          this.menu();
+        },
+        onPickPen: (nextId) => {
+          if (this.mode === "bot" && !this.box.owned.includes(nextId)) return;
+          this.readSetup();
+          this.box.equipped = nextId;
+          saveBox(this.box);
+          this.setup(mode);
+        },
+        onPickRival: (rivalId) => {
+          this.readSetup();
+          this.botId = rivalId;
+          this.setup(mode);
+        },
+        onStart: () => {
+          this.audio.resume();
+          this.readSetup();
+          this.begin();
+        },
+      },
+    );
   }
 
   private readSetup(): void {
-    const $ = (id: string) => this.overlay.querySelector<HTMLInputElement>(`#${id}`);
-    const tapeRaw = Number($("tape")?.value ?? 0);
-    const tape = (Number.isFinite(tapeRaw) ? Math.max(0, Math.min(3, Math.round(tapeRaw))) : 0) as 0 | 1 | 2 | 3;
-    const mods: Mods = {
-      tape,
-      doubleCap: Boolean($("cap")?.checked),
-      coin: Boolean($("coin")?.checked),
-      rubber: Boolean($("rubber")?.checked),
-      extraRefill: Boolean($("refill")?.checked),
-    };
-    this.box.mods[this.box.equipped] = mods;
-    this.box.reducedMotion = Boolean($("motion")?.checked);
+    const vals = readSetupValues(
+      this.overlay,
+      {
+        mode: this.mode,
+        box: this.box,
+        rules: this.rules,
+        botId: this.botId,
+        p2PenId: this.p2PenId,
+        p2Mods: this.p2Mods,
+      },
+      modsFor(this.box, this.box.equipped),
+    );
+    this.box.mods[this.box.equipped] = vals.p1Mods;
+    this.box.reducedMotion = vals.reducedMotion;
+    this.box.p1Name = vals.p1Name;
+    this.box.p2Name = vals.p2Name;
+    this.p2Mods = vals.p2Mods;
+    this.rules = vals.rules;
+    this.botId = vals.botId;
+    this.p2PenId = vals.p2PenId;
     saveBox(this.box);
-    this.rules = {
-      ...this.rules,
-      centreOut: Boolean($("centre")?.checked),
-      openingCap: Boolean($("capflick")?.checked),
-      firstTurnKoBan: Boolean($("firstko")?.checked),
-      noMetal: Boolean($("nometal")?.checked),
-      originalOnly: Boolean($("original")?.checked),
-      winnerKeeps: Boolean($("keeps")?.checked),
-      hexSnap: $("hexsnap") ? Boolean($("hexsnap")!.checked) : this.rules.hexSnap,
-    };
-    const bot = this.overlay.querySelector<HTMLSelectElement>("#bot");
-    if (bot) this.botId = bot.value;
-    const p2 = this.overlay.querySelector<HTMLSelectElement>("#p2pen");
-    if (p2) this.p2PenId = p2.value;
   }
 
   private begin(): void {
-    // Ensure equipped pen is owned when entering bot mode.
     if (this.mode === "bot" && !this.box.owned.includes(this.box.equipped)) {
       this.box.equipped = this.box.owned[0]!;
       saveBox(this.box);
@@ -763,7 +730,7 @@ export class Game {
     const a = this.me();
     let b: Fighter;
     if (this.mode === "pass") {
-      b = { spec: penById(this.p2PenId), mods: { ...EMPTY_MODS }, name: "P2", human: true };
+      b = { spec: penById(this.p2PenId), mods: { ...this.p2Mods }, name: this.box.p2Name, human: true };
     } else if (this.mode === "practice") {
       b = { spec: penById("045"), mods: { ...EMPTY_MODS }, name: "Parked 045", human: false };
     } else {
@@ -778,17 +745,10 @@ export class Game {
       this.mode === "practice",
     );
 
-    // Reset all transient state cleanly on every match start / rematch.
     this.contactT = 0.5;
-    this.aim = null;
-    this.charging = false;
-    this.dragMode = "none";
-    this.pullLine = null;
-    this.pointerId = null;
-    this.botWait = 0;
     this.cam.seat = 0;
     this.seatTarget = 0;
-    this.keys.clear();
+    this.resetTransient();
 
     if (this.match.inspectFoul !== null) {
       this.result();
@@ -893,32 +853,34 @@ export class Game {
   private result(): void {
     if (!this.match || this.screen === "result") return;
     this.screen = "result";
-    this.charging = false;
-    this.dragMode = "none";
-    this.pullLine = null;
-    this.pointerId = null;
+    this.resetTransient();
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
 
     const isFoul = this.match.inspectFoul !== null;
     const youWon = this.match.winner === 0;
     let notice = "";
+    let statsLine = "";
+    let nextBot = null;
 
     if (isFoul) {
-      notice = `<p class="notice">${this.match.foulReason ?? "Inspect failed. Bring a legal pen."}</p>`;
-    } else if (this.match.stolen) {
-      if (this.mode === "bot") {
+      notice = this.match.foulReason ?? "Inspect failed. Bring a legal pen.";
+    } else if (this.mode === "bot") {
+      recordMatchResult(this.box, youWon, this.match.fighters[1].botId);
+      statsLine = `Record: ${this.box.wins}–${this.box.losses} · Streak: ${this.box.streak} · Bench: ${this.box.beatenBots.length}/${BOTS.length}`;
+      if (youWon) nextBot = nextRival(this.box.beatenBots);
+      if (this.match.stolen) {
         if (youWon) {
           winPen(this.box, this.match.stolen.id);
-          notice = `<p class="notice">${this.match.stolen.name} added to your geometry box.</p>`;
+          notice = `${this.match.stolen.name} added to your geometry box.`;
         } else {
           losePen(this.box, this.match.fighters[0].spec.id);
-          notice = `<p class="notice">${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.</p>`;
+          notice = `${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.`;
         }
-      } else if (this.mode === "pass") {
-        const winnerName = this.match.fighters[this.match.winner ?? 0].name;
-        notice = `<p class="notice">${winnerName} claims bragging rights to ${this.match.stolen.name}.</p>`;
       }
+    } else if (this.match.stolen && this.mode === "pass") {
+      const winnerName = this.match.fighters[this.match.winner ?? 0].name;
+      notice = `${winnerName} claims bragging rights to ${this.match.stolen.name}.`;
     }
 
     const title = isFoul
@@ -929,40 +891,40 @@ export class Game {
           ? "Desk hai tera"
           : "Pen gira";
 
-    const primaryBtn = isFoul
-      ? `<button data-setup>Open geometry box</button>`
-      : `<button data-again>Ek aur</button>`;
+    const shareText = `Last Bench (Class 8-B): ${this.match.fighters[0].name} ${this.match.scores[0]}–${this.match.scores[1]} ${this.match.fighters[1].name} · ${title}`;
 
-    this.overlay.innerHTML = `
-      <div class="panel">
-        <h2>${title}</h2>
-        <p>${this.match.fighters[0].name} ${this.match.scores[0]} – ${this.match.scores[1]} ${this.match.fighters[1].name}</p>
-        ${notice}
-        <div class="row">
-          ${primaryBtn}
-          <button data-setup-alt>Geometry box</button>
-          <button data-back>Corridor</button>
-        </div>
-      </div>`;
-
-    this.overlay.querySelector("[data-again]")?.addEventListener("click", () => {
-      this.audio.resume();
-      this.begin();
-    });
-    this.overlay.querySelector("[data-setup]")?.addEventListener("click", () => {
-      this.audio.resume();
-      this.setup(this.mode);
-    });
-    this.overlay.querySelector("[data-setup-alt]")?.addEventListener("click", () => {
-      this.audio.resume();
-      this.setup(this.mode);
-    });
-    this.overlay.querySelector("[data-back]")?.addEventListener("click", () => {
-      this.audio.resume();
-      this.menu();
-    });
-    if (isFoul) {
-      this.overlay.querySelector("[data-setup-alt]")?.remove();
-    }
+    renderResult(
+      this.overlay,
+      {
+        title,
+        p1Name: this.match.fighters[0].name,
+        p2Name: this.match.fighters[1].name,
+        scores: this.match.scores,
+        notice,
+        isFoul,
+        statsLine,
+        nextBot,
+        shareText,
+      },
+      {
+        onAgain: () => {
+          this.audio.resume();
+          this.begin();
+        },
+        onSetup: () => {
+          this.audio.resume();
+          this.setup(this.mode);
+        },
+        onMenu: () => {
+          this.audio.resume();
+          this.menu();
+        },
+        onNextRival: (rivalId) => {
+          this.audio.resume();
+          this.botId = rivalId;
+          this.begin();
+        },
+      },
+    );
   }
 }

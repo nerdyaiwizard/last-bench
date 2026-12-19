@@ -184,4 +184,24 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     tracker.assertClean();
     await context.close();
   });
+
+  test("hover cursor switches between grab (bead), move (barrel), and crosshair (empty desk)", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/?play=practice");
+    await waitFrames(page, 4);
+
+    const bead = await deskToClient(page, 21.45, 26);
+    await page.mouse.move(bead.x, bead.y);
+    expect(await page.locator("#desk").evaluate((el) => (el as HTMLElement).style.cursor)).toBe("grab");
+
+    const barrel = await deskToClient(page, 16, 26);
+    await page.mouse.move(barrel.x, barrel.y);
+    expect(await page.locator("#desk").evaluate((el) => (el as HTMLElement).style.cursor)).toBe("move");
+
+    const empty = await deskToClient(page, 60, 12);
+    await page.mouse.move(empty.x, empty.y);
+    expect(await page.locator("#desk").evaluate((el) => (el as HTMLElement).style.cursor)).toBe("crosshair");
+
+    tracker.assertClean();
+  });
 });
