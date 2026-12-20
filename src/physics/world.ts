@@ -332,19 +332,24 @@ export function separatePens(w: World): void {
 export function separatePensForPlacement(w: World, activeId: 0 | 1): void {
   const active = w.pens[activeId];
   const other = w.pens[activeId === 0 ? 1 : 0];
+  const margin = active.spec.length * 0.35;
+  active.pos = clampToHalf(active.pos, activeId, w.desk, margin);
+  if (!other.out) {
+    for (let i = 0; i < SOLVER_ITERS; i++) {
+      const m = manifold(active, other);
+      if (!m) break;
+      const push = Math.max(m.overlap - SLOP, 0);
+      if (push <= 0) break;
+      active.pos = sub(active.pos, scale(m.n, push));
+      active.pos = clampToHalf(active.pos, activeId, w.desk, margin);
+    }
+  }
   if (w.obstacles.length > 0) {
     pushOutOfObstacles(active, endpoints, w.obstacles);
-    active.pos = clampToHalf(active.pos, activeId, w.desk, active.spec.length * 0.35);
-  }
-  if (other.out) return;
-  for (let i = 0; i < SOLVER_ITERS; i++) {
-    const m = manifold(active, other);
-    if (!m) break;
-    const push = Math.max(m.overlap - SLOP, 0);
-    if (push <= 0) break;
-    active.pos = sub(active.pos, scale(m.n, push));
-    if (w.obstacles.length > 0) pushOutOfObstacles(active, endpoints, w.obstacles);
-    active.pos = clampToHalf(active.pos, activeId, w.desk, active.spec.length * 0.35);
+    active.pos = {
+      x: clamp(active.pos.x, margin, w.desk.w - margin),
+      y: clamp(active.pos.y, margin, w.desk.d - margin),
+    };
   }
 }
 
@@ -534,10 +539,12 @@ export function stepWorld(
   const events: StepEvent[] = [];
   if (emitVfx) stepEffects(w, dt);
   const relLin = len(sub(w.pens[0].vel, w.pens[1].vel));
+  const maxIndSpeed =
+    w.obstacles.length > 0 ? Math.max(len(w.pens[0].vel), len(w.pens[1].vel)) : 0;
   const tipSpeed =
     Math.abs(w.pens[0].omega) * w.pens[0].spec.length * 0.5 +
     Math.abs(w.pens[1].omega) * w.pens[1].spec.length * 0.5;
-  const maxSweepSpeed = relLin + tipSpeed;
+  const maxSweepSpeed = Math.max(relLin, maxIndSpeed) + tipSpeed;
   const minR = Math.min(w.pens[0].spec.radius, w.pens[1].spec.radius);
   const steps = Math.min(24, Math.max(1, Math.ceil((maxSweepSpeed * dt) / Math.max(0.25 * minR, 0.08))));
   const h = dt / steps;
@@ -560,6 +567,11 @@ export function stepWorld(
       }
     }
     const c = collide(w.pens[0], w.pens[1]);
+    if (c && w.obstacles.length > 0) {
+      for (const p of w.pens) {
+        if (!p.out) pushOutOfObstacles(p, endpoints, w.obstacles);
+      }
+    }
     if (c) {
       events.push(c);
       if (emitVfx) {

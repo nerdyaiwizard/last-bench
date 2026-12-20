@@ -10,6 +10,7 @@ import {
   applyShot,
   atRest,
   clampToHalf,
+  endpoints,
   makeWorld,
   pairOut,
   separatePens,
@@ -19,7 +20,8 @@ import {
   type PenBody,
   type World,
 } from "../physics/world.ts";
-import { copy, type Vec2, v } from "../physics/vec2.ts";
+import { pushOutOfObstacles } from "../physics/obstacles.ts";
+import { copy, degToRad, type Vec2, v } from "../physics/vec2.ts";
 
 export type Phase = "place" | "aim" | "rolling" | "cinema" | "between" | "over";
 
@@ -77,6 +79,9 @@ export interface MatchState {
   replayAcc: number;
   snappedPersist: [boolean, boolean];
   turnTimer: number;
+  singleKo: boolean;
+  keepTurnOnMiss: boolean;
+  drillLayout?: { p1Pos: Vec2; p1YawDeg: number; p2Pos: Vec2; p2YawDeg: number };
 }
 
 export interface StepMatchFlags {
@@ -86,6 +91,7 @@ export interface StepMatchFlags {
   snap: boolean;
   teeter: boolean;
   nearSave: boolean;
+  turnExpired: boolean;
 }
 
 export function inspectFoulDetails(
@@ -159,6 +165,8 @@ export function startMatch(
     replayAcc: 0,
     snappedPersist: [false, false],
     turnTimer: PERIOD_SIX_SEC,
+    singleKo: false,
+    keepTurnOnMiss: false,
   };
 }
 
@@ -187,6 +195,7 @@ export function setPlace(m: MatchState, pos: Vec2): void {
 export function addYaw(m: MatchState, deg: number): void {
   if (!canAct(m)) return;
   livePen(m).angle += (deg * Math.PI) / 180;
+  separatePensForPlacement(m.world, m.turn);
 }
 
 export function undoPlacement(m: MatchState): void {
@@ -274,6 +283,7 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
     snap: false,
     teeter: false,
     nearSave: false,
+    turnExpired: false,
   };
   m.simClock += dt;
   if (m.snapBanner > 0) m.snapBanner = Math.max(0, m.snapBanner - dt);
@@ -295,6 +305,7 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
       m.phase = "place";
       captureTurnOrigin(m);
       showCallout(m, "SIR DEKH RAHE HAIN!", "danger");
+      flags.turnExpired = true;
       return flags;
     }
   }
@@ -389,7 +400,7 @@ function resolveRound(m: MatchState): void {
     separatePens(m.world);
   }
   if (result === "none") {
-    if (m.practice) {
+    if (m.practice || m.keepTurnOnMiss) {
       m.turn = 0;
       m.phase = "place";
       m.turnTimer = PERIOD_SIX_SEC;
@@ -431,12 +442,17 @@ function finishCinema(m: MatchState): void {
   m.lastKoReplay = [...m.replayBuffer.frames()];
   const result = pairOut(m.world);
   if (result === "double" || result === "none") {
-    resetRound(m, m.opener);
+    resetRound(m, m.keepTurnOnMiss ? 0 : m.opener);
     return;
   }
   const loser = result === "a" ? 0 : 1;
   const winner = loser === 0 ? 1 : 0;
   m.scores[winner] += 1;
+  if (m.singleKo) {
+    m.winner = winner;
+    m.phase = "over";
+    return;
+  }
   const champ = matchOver(m.scores[0], m.scores[1], m.rules.bestOf);
   if (champ !== null) {
     m.winner = champ;
@@ -457,6 +473,17 @@ function resetRound(m: MatchState, opener: 0 | 1): void {
     m.fighters[1].mods,
     arena,
   );
+  if (m.drillLayout) {
+    m.world.pens[0].pos = copy(m.drillLayout.p1Pos);
+    m.world.pens[0].angle = degToRad(m.drillLayout.p1YawDeg);
+    m.world.pens[1].pos = copy(m.drillLayout.p2Pos);
+    m.world.pens[1].angle = degToRad(m.drillLayout.p2YawDeg);
+    if (m.world.obstacles.length > 0) {
+      pushOutOfObstacles(m.world.pens[0], endpoints, m.world.obstacles);
+      pushOutOfObstacles(m.world.pens[1], endpoints, m.world.obstacles);
+    }
+    separatePens(m.world);
+  }
   if (m.rules.snapPersists) {
     if (m.snappedPersist[0]) applyHexStub(m.world.pens[0]);
     if (m.snappedPersist[1]) applyHexStub(m.world.pens[1]);

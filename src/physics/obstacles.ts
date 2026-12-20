@@ -1,5 +1,6 @@
 import type { DeskObstacle, DeskZone } from "../desks/arenas.ts";
 import { inertiaOf } from "../pens/roster.ts";
+import { closestSegSeg } from "./capsule.ts";
 import { add, clamp, cross, crossZ, dot, len, norm, scale, sub, v, type Vec2 } from "./vec2.ts";
 import type { PenBody, StepEvent } from "./world.ts";
 
@@ -14,6 +15,10 @@ export function zoneFrictionAt(zones: readonly DeskZone[], pos: Vec2): number {
   return mult;
 }
 
+function pointInsideAabb(pt: Vec2, obs: DeskObstacle): boolean {
+  return pt.x >= obs.x && pt.x <= obs.x + obs.w && pt.y >= obs.y && pt.y <= obs.y + obs.h;
+}
+
 function closestPointOnAabb(pt: Vec2, rect: DeskObstacle): Vec2 {
   return {
     x: clamp(pt.x, rect.x, rect.x + rect.w),
@@ -21,80 +26,97 @@ function closestPointOnAabb(pt: Vec2, rect: DeskObstacle): Vec2 {
   };
 }
 
-/** Find closest pair between segment [a, b] and axis-aligned rectangle `obs`. */
+function mtvNormalForPoint(pt: Vec2, obs: DeskObstacle): { n: Vec2; depth: number } {
+  const left = Math.max(0, pt.x - obs.x);
+  const right = Math.max(0, obs.x + obs.w - pt.x);
+  const top = Math.max(0, pt.y - obs.y);
+  const bot = Math.max(0, obs.y + obs.h - pt.y);
+  const m = Math.min(left, right, top, bot);
+  const n = m === left ? v(-1, 0) : m === right ? v(1, 0) : m === top ? v(0, -1) : v(0, 1);
+  return { n, depth: m };
+}
+
+/** Exact closed-form closest pair between finite segment [a, b] and AABB `obs`. */
 export function closestSegAabb(
   a: Vec2,
   b: Vec2,
   obs: DeskObstacle,
 ): { segPt: Vec2; boxPt: Vec2; dist: number; n: Vec2 } {
-  const seg = sub(b, a);
-  const segLenSq = dot(seg, seg);
-  const candidates = new Set<number>([0, 0.25, 0.5, 0.75, 1]);
-  if (segLenSq > 1e-8) {
-    for (const cx of [obs.x, obs.x + obs.w]) {
-      if (Math.abs(seg.x) > 1e-8) candidates.add(clamp((cx - a.x) / seg.x, 0, 1));
+  const c00 = v(obs.x, obs.y);
+  const c10 = v(obs.x + obs.w, obs.y);
+  const c11 = v(obs.x + obs.w, obs.y + obs.h);
+  const c01 = v(obs.x, obs.y + obs.h);
+  const edges: [Vec2, Vec2][] = [
+    [c00, c10],
+    [c10, c11],
+    [c11, c01],
+    [c01, c00],
+  ];
+
+  // Check if either endpoint lies inside the box or any edge crosses the segment
+  const mid = scale(add(a, b), 0.5);
+  const insidePts = [a, b, mid].filter((p) => pointInsideAabb(p, obs));
+  if (insidePts.length > 0) {
+    let bestPt = insidePts[0]!;
+    let bestMtv = mtvNormalForPoint(bestPt, obs);
+    for (const p of insidePts) {
+      const mtv = mtvNormalForPoint(p, obs);
+      if (mtv.depth > bestMtv.depth) {
+        bestMtv = mtv;
+        bestPt = p;
+      }
     }
-    for (const cy of [obs.y, obs.y + obs.h]) {
-      if (Math.abs(seg.y) > 1e-8) candidates.add(clamp((cy - a.y) / seg.y, 0, 1));
+    return {
+      segPt: bestPt,
+      boxPt: add(bestPt, scale(bestMtv.n, bestMtv.depth)),
+      dist: -bestMtv.depth,
+      n: bestMtv.n,
+    };
+  }
+
+  for (const [e0, e1] of edges) {
+    const hit = closestSegSeg(a, b, e0, e1);
+    if (hit.crossed) {
+      // Segment crosses right through the box without endpoints inside: compute MTV at midpoint of overlap
+      const mtv = mtvNormalForPoint(hit.pa, obs);
+      const boxCenter = v(obs.x + obs.w / 2, obs.y + obs.h / 2);
+      const outN = norm(sub(mid, boxCenter));
+      const n = len(outN) > 1e-6 ? outN : mtv.n;
+      return {
+        segPt: hit.pa,
+        boxPt: hit.pb,
+        dist: -Math.max(0.2, mtv.depth),
+        n,
+      };
     }
   }
 
-  let bestT = 0;
+  // Strictly outside: minimum distance over 4 edges + 2 endpoints
   let bestDist = Infinity;
+  let bestSeg = a;
   let bestBox = closestPointOnAabb(a, obs);
 
-  for (const t of candidates) {
-    const p = add(a, scale(seg, t));
-    const boxP = closestPointOnAabb(p, obs);
-    const d = len(sub(p, boxP));
+  for (const [e0, e1] of edges) {
+    const hit = closestSegSeg(a, b, e0, e1);
+    if (hit.dist < bestDist) {
+      bestDist = hit.dist;
+      bestSeg = hit.pa;
+      bestBox = hit.pb;
+    }
+  }
+  for (const ep of [a, b]) {
+    const bp = closestPointOnAabb(ep, obs);
+    const d = len(sub(ep, bp));
     if (d < bestDist) {
       bestDist = d;
-      bestT = t;
-      bestBox = boxP;
+      bestSeg = ep;
+      bestBox = bp;
     }
   }
 
-  // Refine around bestT with golden-like small neighborhood
-  let lo = Math.max(0, bestT - 0.12);
-  let hi = Math.min(1, bestT + 0.12);
-  for (let i = 0; i < 6; i++) {
-    const m1 = lo + (hi - lo) / 3;
-    const m2 = hi - (hi - lo) / 3;
-    const p1 = add(a, scale(seg, m1));
-    const p2 = add(a, scale(seg, m2));
-    const d1 = len(sub(p1, closestPointOnAabb(p1, obs)));
-    const d2 = len(sub(p2, closestPointOnAabb(p2, obs)));
-    if (d1 < d2) {
-      hi = m2;
-      if (d1 < bestDist) {
-        bestDist = d1;
-        bestT = m1;
-        bestBox = closestPointOnAabb(p1, obs);
-      }
-    } else {
-      lo = m1;
-      if (d2 < bestDist) {
-        bestDist = d2;
-        bestT = m2;
-        bestBox = closestPointOnAabb(p2, obs);
-      }
-    }
-  }
-
-  const segPt = add(a, scale(seg, bestT));
-  let n = norm(sub(segPt, bestBox));
-  if (len(n) < 1e-7) {
-    // Segment center penetrated inside box: pick nearest box face outward normal
-    const left = Math.abs(segPt.x - obs.x);
-    const right = Math.abs(obs.x + obs.w - segPt.x);
-    const top = Math.abs(segPt.y - obs.y);
-    const bot = Math.abs(obs.y + obs.h - segPt.y);
-    const m = Math.min(left, right, top, bot);
-    n = m === left ? v(-1, 0) : m === right ? v(1, 0) : m === top ? v(0, -1) : v(0, 1);
-    bestDist = -m;
-  }
-
-  return { segPt, boxPt: bestBox, dist: bestDist, n };
+  let n = norm(sub(bestSeg, bestBox));
+  if (len(n) < 1e-7) n = v(0, -1);
+  return { segPt: bestSeg, boxPt: bestBox, dist: bestDist, n };
 }
 
 /** Resolve rigid-body capsule collision against a static desk obstacle. */
@@ -109,7 +131,6 @@ export function resolvePenObstacle(
   const overlap = p.spec.radius - hit.dist;
   if (overlap <= 0) return null;
 
-  // Push pen outside obstacle along outward normal
   p.pos = add(p.pos, scale(hit.n, overlap));
 
   const r = sub(hit.segPt, p.pos);
@@ -129,7 +150,6 @@ export function resolvePenObstacle(
   p.vel = add(p.vel, scale(Jn, invM));
   p.omega += cross(r, Jn) * invI;
 
-  // Tangential friction against obstacle surface
   const vp2 = add(p.vel, crossZ(p.omega, r));
   const tang = sub(vp2, scale(hit.n, dot(vp2, hit.n)));
   const tLen = len(tang);
@@ -151,7 +171,7 @@ export function resolvePenObstacle(
   return { kind: "clack", at: hit.boxPt, heavy: imp > 45, impulse: imp };
 }
 
-/** Push an active pen cleanly out of static obstacles during placement. */
+/** Push an active pen cleanly out of static obstacles during placement or post-collision. */
 export function pushOutOfObstacles(
   p: PenBody,
   getEnds: (body: PenBody) => { nib: Vec2; clip: Vec2 },
@@ -162,7 +182,7 @@ export function pushOutOfObstacles(
     for (const obs of obstacles) {
       const { nib, clip } = getEnds(p);
       const hit = closestSegAabb(nib, clip, obs);
-      const overlap = p.spec.radius + 0.15 - hit.dist;
+      const overlap = p.spec.radius + 0.08 - hit.dist;
       if (overlap > 0) {
         p.pos = add(p.pos, scale(hit.n, overlap));
         moved = true;

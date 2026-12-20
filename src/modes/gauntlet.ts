@@ -90,8 +90,15 @@ export function gauntletWaveSetup(
   return { arenaId: arena.id, bot, rivalScale };
 }
 
-export function draftPerks(rng: () => number): GauntletPerk[] {
-  const pool = [...GAUNTLET_PERKS];
+export function draftPerks(rng: () => number, currentMods?: Mods): GauntletPerk[] {
+  const pool = GAUNTLET_PERKS.filter((perk) => {
+    if (!currentMods) return true;
+    if (perk.id === "tape_up" && currentMods.tape >= 3) return false;
+    if (perk.id === "double_cap" && currentMods.doubleCap) return false;
+    if (perk.id === "rubber_grip" && currentMods.rubber) return false;
+    if (perk.id === "extra_refill" && currentMods.extraRefill) return false;
+    return true;
+  });
   const picked: GauntletPerk[] = [];
   while (picked.length < 3 && pool.length > 0) {
     const idx = Math.floor(rng() * pool.length);

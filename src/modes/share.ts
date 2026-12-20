@@ -1,4 +1,4 @@
-import { isValidArenaId, type ArenaId } from "../desks/arenas.ts";
+import { arenaById, isValidArenaId, type ArenaId } from "../desks/arenas.ts";
 import { isValidPenId } from "../pens/roster.ts";
 import { clamp, type Vec2, v } from "../physics/vec2.ts";
 import { cleanName } from "../ui/escape.ts";
@@ -38,10 +38,10 @@ export function encodeDrillHash(p: ShareDrillPayload): string {
     p2: p.p2Pen,
     x1: Number(p.p1Pos.x.toFixed(1)),
     y1: Number(p.p1Pos.y.toFixed(1)),
-    r1: Math.round(p.p1YawDeg),
+    r1: Number(p.p1YawDeg.toFixed(2)),
     x2: Number(p.p2Pos.x.toFixed(1)),
     y2: Number(p.p2Pos.y.toFixed(1)),
-    r2: Math.round(p.p2YawDeg),
+    r2: Number(p.p2YawDeg.toFixed(2)),
   };
   return `#drill=${toBase64Url(JSON.stringify(compact))}`;
 }
@@ -50,6 +50,7 @@ export function decodeDrillHash(hash: string): DrillDef | null {
   if (!hash || !hash.startsWith("#drill=") || hash.length > 1024) return null;
   try {
     const encoded = hash.slice("#drill=".length);
+    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
     const parsed = JSON.parse(fromBase64Url(encoded)) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const o = parsed as Record<string, unknown>;
@@ -59,6 +60,7 @@ export function decodeDrillHash(hash: string): DrillDef | null {
     const p2Raw = typeof o.p2 === "string" ? o.p2 : typeof o.p2Pen === "string" ? o.p2Pen : "";
 
     if (!isValidArenaId(arenaRaw) || !isValidPenId(p1Raw) || !isValidPenId(p2Raw)) return null;
+    const arena = arenaById(arenaRaw);
 
     const x1 = typeof o.x1 === "number" && Number.isFinite(o.x1) ? o.x1 : null;
     const y1 = typeof o.y1 === "number" && Number.isFinite(o.y1) ? o.y1 : null;
@@ -78,9 +80,9 @@ export function decodeDrillHash(hash: string): DrillDef | null {
       arenaId: arenaRaw,
       p1Pen: p1Raw,
       p2Pen: p2Raw,
-      p1Pos: v(clamp(x1, 4, 96), clamp(y1, 4, 48)),
+      p1Pos: v(clamp(x1, 4, arena.w - 4), clamp(y1, 4, arena.d - 4)),
       p1YawDeg: ((r1 % 360) + 360) % 360,
-      p2Pos: v(clamp(x2, 4, 96), clamp(y2, 4, 48)),
+      p2Pos: v(clamp(x2, 4, arena.w - 4), clamp(y2, 4, arena.d - 4)),
       p2YawDeg: ((r2 % 360) + 360) % 360,
       parShots: 1,
       starPowerMax: 0.9,

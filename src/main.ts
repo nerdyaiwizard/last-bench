@@ -10,7 +10,7 @@ new Game(canvas, overlay, touch, hudActions, hud);
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   const regSw = () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => {
+    void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {
       /* ignore service worker registration errors */
     });
   };

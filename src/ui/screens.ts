@@ -3,9 +3,18 @@ import { ARENAS, isValidArenaId, type ArenaId } from "../desks/arenas.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { HouseRules } from "../match/rules.ts";
 import { DRILLS, type DrillDef } from "../modes/drills.ts";
+import { todayIsoDate } from "../modes/daily.ts";
 import type { GauntletPerk } from "../modes/gauntlet.ts";
 import { ROSTER, isValidPenId, type Mods } from "../pens/roster.ts";
-import { totalDrillStars, type ControlPrefs, type PortraitPassMode, type SaveV2, type SightlineMode, type TouchMode } from "../storage/save.ts";
+import {
+  effectiveDailyStreak,
+  totalDrillStars,
+  type ControlPrefs,
+  type PortraitPassMode,
+  type SaveV2,
+  type SightlineMode,
+  type TouchMode,
+} from "../storage/save.ts";
 import { shareOrDownloadCard } from "./cards.ts";
 import { cleanName, esc } from "./escape.ts";
 import { detectSetupLegality } from "./legality.ts";
@@ -45,6 +54,7 @@ export function renderMenu(
   const beaten = box.beatenBots.length;
   const drillTotal = totalDrillStars(box);
   const dailyDone = box.daily.lastDate === todayIso;
+  const dailyStreak = effectiveDailyStreak(box, todayIso);
   const stats =
     box.wins + box.losses > 0 || beaten > 0 || drillTotal > 0 || box.gauntletBest > 0
       ? `<div class="stats">
@@ -73,7 +83,7 @@ export function renderMenu(
         </button>
         <button data-go="daily">
           <strong>Daily Drill</strong>
-          <span>${dailyDone ? `Done ✓ · ${box.daily.streak}d` : `Play · ${box.daily.streak}d streak`}</span>
+          <span>${dailyDone ? `Done ✓ · ${dailyStreak}d` : `Play · ${dailyStreak}d streak`}</span>
         </button>
         <button data-go="gauntlet">
           <strong>Recess Gauntlet</strong>
@@ -105,6 +115,7 @@ export function renderDrills(
   onDaily: () => void,
   onBack: () => void,
 ): void {
+  const dailyStreak = effectiveDailyStreak(box, todayIsoDate());
   const cards = DRILLS.map((d) => {
     const s = box.drillStars[d.id] ?? 0;
     const starText = "★".repeat(s) + "☆".repeat(3 - s);
@@ -120,7 +131,7 @@ export function renderDrills(
       <h2>Chalkboard Drills (${totalDrillStars(box)}/${DRILLS.length * 3} ★)</h2>
       <p class="hint">Earn 5 ★ across any drills to unlock <strong>Max-Tip Sniper</strong>.</p>
       <div class="row">
-        <button type="button" class="go" data-play-daily>Play Today's Daily Drill (${box.daily.streak}d streak)</button>
+        <button type="button" class="go" data-play-daily>Play Today's Daily Drill (${dailyStreak}d streak)</button>
       </div>
       <div class="drills-grid">${cards}</div>
     </div>`;
@@ -515,9 +526,18 @@ export function renderResult(
         },
         opts.shareText,
       );
-      cardEl.textContent = outcome === "shared" ? "Shared!" : outcome === "downloaded" ? "Saved PNG!" : "Copied!";
+      cardEl.textContent =
+        outcome === "shared"
+          ? "Shared!"
+          : outcome === "downloaded"
+            ? "Saved PNG!"
+            : outcome === "copied"
+              ? "Copied!"
+              : outcome === "aborted"
+                ? "Save Card (PNG)"
+                : "Copy failed";
     } catch {
-      cardEl.textContent = "Saved";
+      cardEl.textContent = "Share failed";
     }
   });
 }

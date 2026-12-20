@@ -3,7 +3,9 @@ import type { ShotCommand } from "../input/command.ts";
 import { startMatch, type MatchState } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
 import { EMPTY_MODS, penById, type Mods } from "../pens/roster.ts";
+import { pushOutOfObstacles } from "../physics/obstacles.ts";
 import { degToRad, type Vec2, v } from "../physics/vec2.ts";
+import { endpoints, separatePens } from "../physics/world.ts";
 
 export interface DrillDef {
   id: string;
@@ -245,13 +247,13 @@ export const DRILLS: DrillDef[] = [
     arenaId: "monsoon",
     p1Pen: "trimax",
     p2Pen: "gripper",
-    p1Pos: v(78, 44),
+    p1Pos: v(78, 45),
     p1YawDeg: 274,
     p2Pos: v(80, 10),
     p2YawDeg: 0,
     parShots: 1,
     starPowerMax: 0.92,
-    solutionHint: { place: v(78, 44), yawDeg: 274, contactT: 0.5, aimDeg: 274, power: 0.88 },
+    solutionHint: { place: v(78, 45), yawDeg: 274, contactT: 0.5, aimDeg: 274, power: 0.89 },
   }),
   makeDrill({
     id: "d15-final-boss",
@@ -298,14 +300,25 @@ export function startDrillMatch(
     false,
     drill.arenaId,
   );
-  // Drills are single-KO trick puzzles: score 1 point triggers immediate victory when KO'd
-  m.rules = { ...m.rules, bestOf: 3 };
-  m.scores = [1, 0]; // First KO wins the drill!
+  m.singleKo = true;
+  m.keepTurnOnMiss = true;
+  m.scores = [0, 0];
+  m.drillLayout = {
+    p1Pos: { ...drill.p1Pos },
+    p1YawDeg: drill.p1YawDeg,
+    p2Pos: { ...drill.p2Pos },
+    p2YawDeg: drill.p2YawDeg,
+  };
   m.world.pens[0].pos = { ...drill.p1Pos };
   m.world.pens[0].angle = degToRad(drill.p1YawDeg);
   m.world.pens[1].pos = { ...drill.p2Pos };
   m.world.pens[1].angle = degToRad(drill.p2YawDeg);
-  m.turnStartPos = { ...drill.p1Pos };
+  if (m.world.obstacles.length > 0) {
+    pushOutOfObstacles(m.world.pens[0], endpoints, m.world.obstacles);
+    pushOutOfObstacles(m.world.pens[1], endpoints, m.world.obstacles);
+  }
+  separatePens(m.world);
+  m.turnStartPos = { ...m.world.pens[0].pos };
   m.turnStartAngle = m.world.pens[0].angle;
   return m;
 }

@@ -29,37 +29,71 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+const MUTABLE_PATHS = new Set(["/index.html", "/manifest.webmanifest", "/favicon.svg"]);
+
+function isCacheable(res) {
+  return Boolean(res && res.status === 200 && res.type === "basic");
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === "/sw.js") return;
 
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          void caches.open(CACHE_NAME).then((cache) => cache.put("/", copy));
+          if (isCacheable(res)) {
+            const c1 = res.clone();
+            const c2 = res.clone();
+            event.waitUntil(
+              caches.open(CACHE_NAME).then((cache) => Promise.all([cache.put("/", c1), cache.put("/index.html", c2)])),
+            );
+          }
           return res;
         })
-        .catch(async () => (await caches.match("/")) || (await caches.match("/index.html"))),
+        .catch(async () => {
+          const cache = await caches.open(CACHE_NAME);
+          return (await cache.match("/")) || (await cache.match("/index.html")) || Response.error();
+        }),
+    );
+    return;
+  }
+
+  if (MUTABLE_PATHS.has(url.pathname)) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (isCacheable(res)) {
+            const copy = res.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, copy)));
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cache = await caches.open(CACHE_NAME);
+          return (await cache.match(url.pathname)) || Response.error();
+        }),
     );
     return;
   }
 
   event.respondWith(
-    caches.match(url.pathname).then(async (cached) => {
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(url.pathname);
       if (cached) return cached;
       try {
         const res = await fetch(req);
-        if (res.ok) {
+        if (isCacheable(res)) {
           const copy = res.clone();
-          void caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, copy));
+          event.waitUntil(cache.put(url.pathname, copy));
         }
         return res;
       } catch {
-        return (await caches.match(req)) || Response.error();
+        return (await cache.match(req)) || Response.error();
       }
     }),
   );

@@ -92,9 +92,9 @@ describe("Recess Gauntlet & SaveV2 milestones", () => {
 
   it("unlocks Max-Tip at 5 Drill stars and Sparkle Neon at Gauntlet Wave 3", () => {
     const s = defaultSave(false);
-    recordDrillStars(s, "d1", 3);
+    recordDrillStars(s, "d1-first-flick", 3);
     expect(s.owned).not.toContain("maxtip");
-    recordDrillStars(s, "d2", 2);
+    recordDrillStars(s, "d2-top-lip", 2);
     expect(s.owned).toContain("maxtip");
 
     recordGauntletWave(s, 2);
@@ -107,8 +107,8 @@ describe("Recess Gauntlet & SaveV2 milestones", () => {
     expect(s.daily.streak).toBe(2);
     expect(s.daily.bestStreak).toBe(2);
 
-    const migrated = migrateV1({ drillStars: { d1: 99, bad: "x" }, gauntletBest: -5 });
-    expect(migrated.drillStars.d1).toBe(3);
+    const migrated = migrateV1({ drillStars: { "d1-first-flick": 99, bad: "x" }, gauntletBest: -5 });
+    expect(migrated.drillStars["d1-first-flick"]).toBe(3);
     expect(migrated.gauntletBest).toBe(0);
   });
 });

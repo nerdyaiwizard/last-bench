@@ -5,6 +5,23 @@ export const SAVE_KEY_V1 = "last-bench-geometry-box-v1";
 export const SAVE_KEY_V2 = "last-bench-geometry-box-v2";
 
 const KNOWN_BOT_IDS = new Set(["golu", "pinky", "bunty", "monitor", "nephew"]);
+const KNOWN_DRILL_IDS = new Set([
+  "d1-first-flick",
+  "d2-top-lip",
+  "d3-tail-whip",
+  "d4-scale-dodge",
+  "d5-eraser-lane",
+  "d6-felt-brake",
+  "d7-granite-skate",
+  "d8-chalk-trap",
+  "d9-monsoon-skim",
+  "d10-hex-snap",
+  "d11-hero-splash",
+  "d12-sparkle-pinball",
+  "d13-corner-kick",
+  "d14-overhang-save",
+  "d15-final-boss",
+]);
 const STARTER_PENS = ["stick10", "hex", "045"];
 
 export type TouchMode = "pull" | "swipe";
@@ -159,8 +176,10 @@ export function migrateV1(raw: unknown): SaveV2 {
   const drillStars: Record<string, number> = {};
   if (p.drillStars && typeof p.drillStars === "object" && !Array.isArray(p.drillStars)) {
     for (const [id, stars] of Object.entries(p.drillStars as Record<string, unknown>)) {
-      if (typeof stars === "number" && Number.isFinite(stars) && stars > 0) {
-        drillStars[id] = Math.min(3, Math.floor(stars));
+      if (!KNOWN_DRILL_IDS.has(id)) continue;
+      const floored = typeof stars === "number" && Number.isFinite(stars) ? Math.floor(stars) : 0;
+      if (floored >= 1) {
+        drillStars[id] = Math.min(3, floored);
       }
     }
   }
@@ -243,6 +262,7 @@ export function totalDrillStars(save: SaveV2): number {
 }
 
 export function recordDrillStars(save: SaveV2, drillId: string, stars: 1 | 2 | 3): SaveV2 {
+  if (!KNOWN_DRILL_IDS.has(drillId)) return save;
   const prev = save.drillStars[drillId] ?? 0;
   if (stars > prev) save.drillStars[drillId] = stars;
   if (totalDrillStars(save) >= 5 && !save.owned.includes("maxtip")) {
@@ -252,10 +272,21 @@ export function recordDrillStars(save: SaveV2, drillId: string, stars: 1 | 2 | 3
   return save;
 }
 
+export function effectiveDailyStreak(save: SaveV2, todayIso: string): number {
+  if (!save.daily.lastDate || save.daily.streak <= 0) return 0;
+  if (save.daily.lastDate === todayIso) return save.daily.streak;
+  const prevMs = Date.parse(`${save.daily.lastDate}T00:00:00Z`);
+  const curMs = Date.parse(`${todayIso}T00:00:00Z`);
+  if (!Number.isFinite(prevMs) || !Number.isFinite(curMs)) return 0;
+  const diff = curMs - prevMs;
+  return diff === 0 || diff === 86_400_000 ? save.daily.streak : 0;
+}
+
 export function recordDailyClear(save: SaveV2, isoDate: string): SaveV2 {
   if (save.daily.lastDate === isoDate) return save;
   const prevMs = save.daily.lastDate ? Date.parse(`${save.daily.lastDate}T00:00:00Z`) : Number.NaN;
   const curMs = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isFinite(prevMs) && Number.isFinite(curMs) && curMs < prevMs) return save;
   const isConsecutive = Number.isFinite(prevMs) && Number.isFinite(curMs) && curMs - prevMs === 86_400_000;
   save.daily.streak = isConsecutive ? save.daily.streak + 1 : 1;
   if (save.daily.streak > save.daily.bestStreak) save.daily.bestStreak = save.daily.streak;

@@ -5,12 +5,17 @@ import { createRng, hashSeed } from "../physics/rng.ts";
 import { radToDeg, v, wrapDeg } from "../physics/vec2.ts";
 import { type DrillDef, startDrillMatch } from "./drills.ts";
 
+const dailyCache = new Map<string, DrillDef>();
+
 export function todayIsoDate(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-/** Generate a deterministic, physics-verified 1-shot daily puzzle from an ISO date string. */
+/** Generate (and memoize) a deterministic, physics-verified 1-shot daily puzzle from an ISO date string. */
 export function dailyDrillForDate(isoDate: string): DrillDef {
+  const cached = dailyCache.get(isoDate);
+  if (cached) return cached;
+
   const rng = createRng(hashSeed(`last-bench-daily:${isoDate}`));
   const arena = ARENAS[Math.floor(rng() * ARENAS.length)]!;
   const p1Pool = ROSTER.filter((p) => !p.metal);
@@ -57,13 +62,13 @@ export function dailyDrillForDate(isoDate: string): DrillDef {
         stepMatch(m, 1 / 120);
       }
       if (m.winner === 0) {
+        dailyCache.set(isoDate, candidate);
         return candidate;
       }
     }
   }
 
-  // Deterministic guaranteed-solvable fallback
-  return {
+  const fallback: DrillDef = {
     id: `daily-${isoDate}`,
     num: 0,
     title: `Daily Drill · ${isoDate}`,
@@ -79,6 +84,8 @@ export function dailyDrillForDate(isoDate: string): DrillDef {
     starPowerMax: 0.85,
     solutionHint: { place: v(68, 26), yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 0.65 },
   };
+  dailyCache.set(isoDate, fallback);
+  return fallback;
 }
 
 export function formatDailyShare(

@@ -44,7 +44,7 @@ import { simulatePreview, type PreviewResult } from "../physics/preview.ts";
 import type { ReplayFrame } from "../physics/replay.ts";
 import { createRng, hashSeed } from "../physics/rng.ts";
 import { degToRad, len, radToDeg, wrapDeg, type Vec2 } from "../physics/vec2.ts";
-import { contactPoint } from "../physics/world.ts";
+import { contactPoint, separatePensForPlacement } from "../physics/world.ts";
 import { pickOrientation, type Cam } from "../render/camera.ts";
 import { drawMatch, drawReplayFrame, layoutCam, toWorld } from "../render/draw.ts";
 import { losePen, recordMatchResult, winPen } from "../storage/box.ts";
@@ -216,6 +216,7 @@ export class Game {
       onPlace: (pos: Vec2) => setPlace(m, pos),
       onSetYaw: (yawDeg: number) => {
         pen.angle = degToRad(yawDeg);
+        separatePensForPlacement(m.world, m.turn);
       },
       onFire: (aimDeg: number, power: number) => this.fireShot(aimDeg, power),
       onEnterAim: () => {
@@ -327,6 +328,10 @@ export class Game {
     this.canvas.addEventListener("pointerup", (e) => this.onUp(e), sig);
     this.canvas.addEventListener("pointercancel", (e) => this.onCancel(e), sig);
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault(), sig);
+    window.addEventListener("hashchange", () => {
+      const shared = decodeDrillHash(window.location.hash);
+      if (shared) this.beginDrill(shared, "drills");
+    }, sig);
     window.addEventListener("resize", () => this.resize(), sig);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -755,6 +760,7 @@ export class Game {
 
     const before = this.match.ko?.phase ?? null;
     const ev = stepMatch(this.match, dt);
+    if (ev.turnExpired) this.resetTransient();
 
     // Slide foley from highest on-desk pen speed
     if (this.match.phase === "rolling") {
@@ -1088,7 +1094,8 @@ export class Game {
     this.activeDrill = drill;
     this.drillShotsUsed = 0;
     this.drillMaxPower = 0;
-    this.match = startDrillMatch(drill, this.box.reducedMotion, modsForSave(this.box, drill.p1Pen));
+    const mods = mode === "daily" ? EMPTY_MODS : modsForSave(this.box, drill.p1Pen);
+    this.match = startDrillMatch(drill, this.box.reducedMotion, mods);
     this.contactT = 0.5;
     this.cam.seat = 0;
     this.seatTarget = 0;
@@ -1111,7 +1118,7 @@ export class Game {
   }
 
   private launchGauntletWave(): void {
-    const { arenaId, bot } = gauntletWaveSetup(this.gauntletWave, this.gauntletRng);
+    const { arenaId, bot, rivalScale } = gauntletWaveSetup(this.gauntletWave, this.gauntletRng);
     const playerFighter: Fighter = {
       spec: this.gauntletSpec ?? penById(this.box.equipped),
       mods: { ...this.gauntletMods },
@@ -1119,6 +1126,11 @@ export class Game {
       human: true,
     };
     const rivalFighter = botFighter(bot);
+    rivalFighter.spec = {
+      ...rivalFighter.spec,
+      mass: rivalFighter.spec.mass * (1 + (rivalScale - 1) * 0.5),
+      maxSpeed: rivalFighter.spec.maxSpeed * (1 + (rivalScale - 1) * 0.4),
+    };
     this.match = startMatch(
       playerFighter,
       rivalFighter,
@@ -1128,7 +1140,7 @@ export class Game {
       false,
       arenaId,
     );
-    this.match.scores = [1, 0]; // 1-KO escalating waves
+    this.match.singleKo = true;
     this.contactT = 0.5;
     this.cam.seat = 0;
     this.seatTarget = 0;
@@ -1406,7 +1418,7 @@ export class Game {
       if (youWon) {
         recordGauntletWave(this.box, this.gauntletWave);
         this.screen = "gauntlet_draft";
-        const perks = draftPerks(this.gauntletRng);
+        const perks = draftPerks(this.gauntletRng, this.gauntletMods);
         renderGauntletDraft(
           this.overlay,
           this.gauntletWave,
@@ -1424,8 +1436,10 @@ export class Game {
         return;
       }
       const cleared = Math.max(0, this.gauntletWave - 1);
+      const wasSparkleOwned = this.box.owned.includes("sparkle");
       recordGauntletWave(this.box, cleared);
-      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${cleared >= 3 ? " · Sparkle Neon unlocked!" : ""}`;
+      const unlockedSparkle = !wasSparkleOwned && this.box.owned.includes("sparkle");
+      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${unlockedSparkle ? " · Sparkle Neon unlocked!" : ""}`;
       this.showResultOverlay();
       return;
     }
@@ -1433,7 +1447,9 @@ export class Game {
     if (!isFoul && (this.mode === "drills" || this.mode === "daily") && this.activeDrill) {
       if (youWon) {
         const stars = scoreDrill(this.drillShotsUsed, this.drillMaxPower, this.activeDrill);
-        recordDrillStars(this.box, this.activeDrill.id, stars);
+        if (this.activeDrill.id !== "shared-drill") {
+          recordDrillStars(this.box, this.activeDrill.id, stars);
+        }
         if (this.mode === "daily") {
           recordDailyClear(this.box, todayIsoDate());
           this.lastResultNotice = formatDailyShare(
@@ -1496,17 +1512,20 @@ export class Game {
       nextDrill = DRILLS.find((d) => d.num === this.activeDrill!.num + 1) ?? null;
     }
 
+    const gauntletCleared = Math.max(0, this.gauntletWave - 1);
     const title = isFoul
       ? "Cheat hai"
       : this.mode === "gauntlet"
-        ? `Gauntlet Over · Wave ${this.gauntletWave}`
+        ? `Gauntlet Over · Cleared ${gauntletCleared} wave${gauntletCleared === 1 ? "" : "s"}`
         : this.mode === "daily"
           ? youWon
             ? "Daily Cleared!"
             : "Daily Missed"
           : this.mode === "drills"
             ? youWon
-              ? `Drill #${this.activeDrill?.num || ""} Cleared!`
+              ? this.activeDrill && this.activeDrill.num > 0
+                ? `Drill #${this.activeDrill.num} Cleared!`
+                : "Drill Cleared!"
               : "Drill Failed"
             : this.mode === "pass"
               ? `${this.match.fighters[this.match.winner ?? 0].name} wins!`
