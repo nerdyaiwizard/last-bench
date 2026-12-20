@@ -2,12 +2,15 @@ import { BOTS, nextRival, type BotDef } from "../bots/bots.ts";
 import { ARENAS, isValidArenaId, type ArenaId } from "../desks/arenas.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { HouseRules } from "../match/rules.ts";
+import { DRILLS, type DrillDef } from "../modes/drills.ts";
+import type { GauntletPerk } from "../modes/gauntlet.ts";
 import { ROSTER, isValidPenId, type Mods } from "../pens/roster.ts";
-import type { ControlPrefs, PortraitPassMode, SaveV2, SightlineMode, TouchMode } from "../storage/save.ts";
+import { totalDrillStars, type ControlPrefs, type PortraitPassMode, type SaveV2, type SightlineMode, type TouchMode } from "../storage/save.ts";
+import { shareOrDownloadCard } from "./cards.ts";
 import { cleanName, esc } from "./escape.ts";
 import { detectSetupLegality } from "./legality.ts";
 
-export type Mode = "practice" | "pass" | "bot";
+export type Mode = "practice" | "pass" | "bot" | "drills" | "daily" | "gauntlet";
 
 export interface SetupData {
   mode: Mode;
@@ -35,29 +38,47 @@ export interface SetupValues {
 export function renderMenu(
   overlay: HTMLElement,
   box: SaveV2,
+  todayIso: string,
   onSelect: (mode: Mode) => void,
   onToggleMute?: () => void,
 ): void {
   const beaten = box.beatenBots.length;
+  const drillTotal = totalDrillStars(box);
+  const dailyDone = box.daily.lastDate === todayIso;
   const stats =
-    box.wins + box.losses > 0 || beaten > 0
+    box.wins + box.losses > 0 || beaten > 0 || drillTotal > 0 || box.gauntletBest > 0
       ? `<div class="stats">
           <span><strong>${box.wins}–${box.losses}</strong> W–L</span>
           <span><strong>${box.streak}</strong> Streak</span>
-          <span><strong>${box.bestStreak}</strong> Best</span>
           <span><strong>${beaten}/${BOTS.length}</strong> Bench</span>
+          <span><strong>${drillTotal}/${DRILLS.length * 3}★</strong> Drills</span>
+          <span><strong>W${box.gauntletBest}</strong> Gauntlet</span>
         </div>`
       : "";
   overlay.innerHTML = `
     <div class="panel home">
       <p class="chalk">Class 8-B · Last bench · Period 6</p>
       <h1>LAST BENCH</h1>
-      <p class="tag">Two pens. One teak desk. Pull anywhere to flick, drag the barrel to place, send theirs to the floor.</p>
+      <p class="tag">Two pens. Five school desks. Pull anywhere to flick, drag the barrel to place, send theirs to the floor.</p>
       ${stats}
       <div class="col">
         <button data-go="practice">Practice desk</button>
         <button data-go="pass">Pass &amp; Play</button>
         <button data-go="bot">Vs last bench</button>
+      </div>
+      <div class="mode-row">
+        <button data-go="drills">
+          <strong>Chalkboard Drills</strong>
+          <span>${drillTotal}/${DRILLS.length * 3} ★</span>
+        </button>
+        <button data-go="daily">
+          <strong>Daily Drill</strong>
+          <span>${dailyDone ? `Done ✓ · ${box.daily.streak}d` : `Play · ${box.daily.streak}d streak`}</span>
+        </button>
+        <button data-go="gauntlet">
+          <strong>Recess Gauntlet</strong>
+          <span>Best: Wave ${box.gauntletBest}</span>
+        </button>
       </div>
       <div class="menu-foot">
         <p class="hint">${esc(KEY_HELP)}</p>
@@ -66,13 +87,90 @@ export function renderMenu(
     </div>`;
   overlay.querySelectorAll("button[data-go]").forEach((b) => {
     b.addEventListener("click", () => {
-      const go = (b as HTMLButtonElement).dataset.go;
-      if (go === "practice" || go === "pass" || go === "bot") onSelect(go);
+      const go = (b as HTMLButtonElement).dataset.go as Mode;
+      if (go === "practice" || go === "pass" || go === "bot" || go === "drills" || go === "daily" || go === "gauntlet") {
+        onSelect(go);
+      }
     });
   });
   overlay.querySelector("[data-menu-mute]")?.addEventListener("click", () => {
     onToggleMute?.();
   });
+}
+
+export function renderDrills(
+  overlay: HTMLElement,
+  box: SaveV2,
+  onPickDrill: (drill: DrillDef) => void,
+  onDaily: () => void,
+  onBack: () => void,
+): void {
+  const cards = DRILLS.map((d) => {
+    const s = box.drillStars[d.id] ?? 0;
+    const starText = "★".repeat(s) + "☆".repeat(3 - s);
+    return `<button type="button" class="drill-card" data-drill-id="${esc(d.id)}">
+      <div class="pen-head"><strong>#${d.num} ${esc(d.title)}</strong><span class="stars">${starText}</span></div>
+      <small>${esc(d.hint)}</small>
+    </button>`;
+  }).join("");
+
+  overlay.innerHTML = `
+    <div class="panel">
+      <button class="back" data-back>← corridor</button>
+      <h2>Chalkboard Drills (${totalDrillStars(box)}/${DRILLS.length * 3} ★)</h2>
+      <p class="hint">Earn 5 ★ across any drills to unlock <strong>Max-Tip Sniper</strong>.</p>
+      <div class="row">
+        <button type="button" class="go" data-play-daily>Play Today's Daily Drill (${box.daily.streak}d streak)</button>
+      </div>
+      <div class="drills-grid">${cards}</div>
+    </div>`;
+
+  overlay.querySelector("[data-back]")!.addEventListener("click", onBack);
+  overlay.querySelector("[data-play-daily]")!.addEventListener("click", onDaily);
+  overlay.querySelectorAll("[data-drill-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = (btn as HTMLElement).dataset.drillId!;
+      const found = DRILLS.find((x) => x.id === id);
+      if (found) onPickDrill(found);
+    });
+  });
+}
+
+export function renderGauntletDraft(
+  overlay: HTMLElement,
+  waveCleared: number,
+  perks: GauntletPerk[],
+  onPickPerk: (perk: GauntletPerk) => void,
+  onQuit: () => void,
+): void {
+  const cards = perks
+    .map(
+      (p) => `<button type="button" class="perk-card" data-perk="${esc(p.id)}">
+        <strong>${esc(p.name)}</strong>
+        <span>${esc(p.desc)}</span>
+      </button>`,
+    )
+    .join("");
+
+  overlay.innerHTML = `
+    <div class="panel">
+      <p class="chalk">Recess Gauntlet</p>
+      <h2>Wave ${waveCleared} Cleared!</h2>
+      <p class="tag">Pick 1 Jugaad upgrade before Wave ${waveCleared + 1}:</p>
+      <div class="perks-grid">${cards}</div>
+      <div class="row">
+        <button type="button" data-quit>Corridor (end run)</button>
+      </div>
+    </div>`;
+
+  overlay.querySelectorAll("[data-perk]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = (btn as HTMLElement).dataset.perk!;
+      const perk = perks.find((p) => p.id === pid);
+      if (perk) onPickPerk(perk);
+    });
+  });
+  overlay.querySelector("[data-quit]")!.addEventListener("click", onQuit);
 }
 
 function renderLadder(beatenBots: string[], selectedId: string): string {
@@ -343,6 +441,7 @@ export function renderResult(
     nextBot: BotDef | null;
     shareText: string;
     hasReplay?: boolean;
+    nextDrillLabel?: string;
   },
   handlers: {
     onAgain: () => void;
@@ -350,6 +449,7 @@ export function renderResult(
     onMenu: () => void;
     onNextRival: (botId: string) => void;
     onReplay?: () => void;
+    onNextDrill?: () => void;
   },
 ): void {
   const primaryBtn = opts.isFoul
@@ -359,8 +459,13 @@ export function renderResult(
     !opts.isFoul && opts.nextBot
       ? `<button data-next="${esc(opts.nextBot.id)}">Next rival: ${esc(opts.nextBot.name)} →</button>`
       : "";
+  const nextDrillBtn =
+    !opts.isFoul && opts.nextDrillLabel
+      ? `<button data-next-drill>${esc(opts.nextDrillLabel)}</button>`
+      : "";
   const replayBtn = !opts.isFoul && opts.hasReplay ? `<button data-replay>▶ Watch Replay</button>` : "";
   const shareBtn = !opts.isFoul ? `<button data-share>Copy result</button>` : "";
+  const cardBtn = !opts.isFoul ? `<button data-card>Save Card (PNG)</button>` : "";
   const setupAlt = !opts.isFoul ? `<button data-setup>Geometry box</button>` : "";
 
   overlay.innerHTML = `
@@ -372,8 +477,10 @@ export function renderResult(
       <div class="row">
         ${primaryBtn}
         ${nextBtn}
+        ${nextDrillBtn}
         ${replayBtn}
         ${shareBtn}
+        ${cardBtn}
         ${setupAlt}
         <button data-back>Corridor</button>
       </div>
@@ -383,6 +490,7 @@ export function renderResult(
   overlay.querySelector("[data-setup]")?.addEventListener("click", handlers.onSetup);
   overlay.querySelector("[data-back]")?.addEventListener("click", handlers.onMenu);
   overlay.querySelector("[data-replay]")?.addEventListener("click", () => handlers.onReplay?.());
+  overlay.querySelector("[data-next-drill]")?.addEventListener("click", () => handlers.onNextDrill?.());
   const nextEl = overlay.querySelector<HTMLButtonElement>("[data-next]");
   nextEl?.addEventListener("click", () => handlers.onNextRival(nextEl.dataset.next!));
   const shareEl = overlay.querySelector<HTMLButtonElement>("[data-share]");
@@ -392,6 +500,24 @@ export function renderResult(
       shareEl.textContent = "Copied!";
     } catch {
       shareEl.textContent = "Share ready";
+    }
+  });
+  const cardEl = overlay.querySelector<HTMLButtonElement>("[data-card]");
+  cardEl?.addEventListener("click", async () => {
+    try {
+      const outcome = await shareOrDownloadCard(
+        {
+          title: opts.title,
+          p1Name: opts.p1Name,
+          p2Name: opts.p2Name,
+          scores: opts.scores,
+          subLine: opts.notice || opts.statsLine,
+        },
+        opts.shareText,
+      );
+      cardEl.textContent = outcome === "shared" ? "Shared!" : outcome === "downloaded" ? "Saved PNG!" : "Copied!";
+    } catch {
+      cardEl.textContent = "Saved";
     }
   });
 }

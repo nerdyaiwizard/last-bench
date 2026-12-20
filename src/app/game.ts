@@ -35,20 +35,42 @@ import {
   type MatchState,
 } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
-import { EMPTY_MODS, penById, type Mods } from "../pens/roster.ts";
+import { dailyDrillForDate, formatDailyShare, todayIsoDate } from "../modes/daily.ts";
+import { DRILLS, scoreDrill, startDrillMatch, type DrillDef } from "../modes/drills.ts";
+import { draftPerks, gauntletWaveSetup } from "../modes/gauntlet.ts";
+import { decodeDrillHash, encodeDrillHash } from "../modes/share.ts";
+import { EMPTY_MODS, penById, type Mods, type PenSpec } from "../pens/roster.ts";
 import { simulatePreview, type PreviewResult } from "../physics/preview.ts";
 import type { ReplayFrame } from "../physics/replay.ts";
+import { createRng, hashSeed } from "../physics/rng.ts";
 import { degToRad, len, radToDeg, wrapDeg, type Vec2 } from "../physics/vec2.ts";
 import { contactPoint } from "../physics/world.ts";
 import { pickOrientation, type Cam } from "../render/camera.ts";
 import { drawMatch, drawReplayFrame, layoutCam, toWorld } from "../render/draw.ts";
 import { losePen, recordMatchResult, winPen } from "../storage/box.ts";
-import { addPenXp, loadSave, modsForSave, saveState, type SaveV2 } from "../storage/save.ts";
+import {
+  addPenXp,
+  loadSave,
+  modsForSave,
+  recordDailyClear,
+  recordDrillStars,
+  recordGauntletWave,
+  saveState,
+  type SaveV2,
+} from "../storage/save.ts";
 import { clearHud, renderHud } from "../ui/hud.ts";
 import { resolveBotRewardNotice } from "../ui/legality.ts";
-import { readSetupValues, renderMenu, renderResult, renderSetup, type Mode } from "../ui/screens.ts";
+import {
+  readSetupValues,
+  renderDrills,
+  renderGauntletDraft,
+  renderMenu,
+  renderResult,
+  renderSetup,
+  type Mode,
+} from "../ui/screens.ts";
 
-type Screen = "menu" | "setup" | "play" | "replay" | "result";
+type Screen = "menu" | "setup" | "drills" | "gauntlet_draft" | "play" | "replay" | "result";
 
 const DT = 1 / 120;
 
@@ -85,6 +107,13 @@ export class Game {
   private replayFrames: ReplayFrame[] = [];
   private replayTime = 0;
   private lastResultNotice = "";
+  private activeDrill: DrillDef | null = null;
+  private drillShotsUsed = 0;
+  private drillMaxPower = 0;
+  private gauntletWave = 0;
+  private gauntletSpec: PenSpec | null = null;
+  private gauntletMods: Mods = { ...EMPTY_MODS };
+  private gauntletRng = createRng(1337);
   private acc = 0;
   private last = performance.now();
   private rafId = 0;
@@ -119,8 +148,11 @@ export class Game {
     );
 
     this.bind();
+    const shared = decodeDrillHash(location.hash);
     const boot = new URLSearchParams(location.search).get("play");
-    if (boot === "practice" || boot === "pass" || boot === "bot") {
+    if (shared) {
+      this.beginDrill(shared, "drills");
+    } else if (boot === "practice" || boot === "pass" || boot === "bot") {
       this.mode = boot;
       this.begin();
     } else {
@@ -308,9 +340,9 @@ export class Game {
     this.box.muted = this.audio.muted;
     saveState(this.box);
     if (this.screen === "menu") {
-      renderMenu(this.overlay, this.box, (go) => {
+      renderMenu(this.overlay, this.box, todayIsoDate(), (go) => {
         this.audio.resume();
-        this.setup(go);
+        this.onMenuSelect(go);
       }, () => {
         this.audio.resume();
         this.toggleMute();
@@ -363,8 +395,12 @@ export class Game {
       const preset = CONTACT_PRESETS[e.code];
       if (preset !== undefined) this.setContact(preset);
       if (e.code === "KeyV") this.toggleAssist();
-      if (e.code === "KeyR" && this.mode === "practice") {
-        this.begin();
+      if (e.code === "KeyR" && (this.mode === "practice" || this.mode === "drills" || this.mode === "daily")) {
+        if (this.activeDrill && (this.mode === "drills" || this.mode === "daily")) {
+          this.beginDrill(this.activeDrill, this.mode);
+        } else {
+          this.begin();
+        }
         return;
       }
     }
@@ -598,6 +634,10 @@ export class Game {
     if (!this.box.onboarded) {
       this.box.onboarded = true;
       saveState(this.box);
+    }
+    if (this.mode === "drills" || this.mode === "daily") {
+      this.drillShotsUsed += 1;
+      this.drillMaxPower = Math.max(this.drillMaxPower, power);
     }
     fire(this.match, cmd);
     this.input.cancelAim();
@@ -918,22 +958,60 @@ export class Game {
       this.hudActions.innerHTML = "";
       return;
     }
-    const resetBtn = this.mode === "practice" ? `<button data-reset title="Reset desk (R)">Reset</button>` : "";
+    const resetBtn =
+      this.mode === "practice" || this.mode === "drills" || this.mode === "daily"
+        ? `<button data-reset title="Reset desk (R)">Reset</button>`
+        : "";
+    const shareSetupBtn =
+      this.mode === "practice" ? `<button data-copy-setup title="Copy shareable drill link">Copy Setup</button>` : "";
+    const boxLabel =
+      this.mode === "drills" || this.mode === "daily" || this.mode === "gauntlet" ? "Corridor" : "Geometry Box";
     this.hudActions.innerHTML = `
       ${resetBtn}
+      ${shareSetupBtn}
       <button data-mute title="Toggle sound (M)">${this.audio.muted ? "Sound: Off" : "Sound: On"}</button>
-      <button data-box>Geometry Box</button>`;
+      <button data-box>${boxLabel}</button>`;
     this.hudActions.querySelector("[data-mute]")?.addEventListener("click", () => {
       this.audio.resume();
       this.toggleMute();
     });
     this.hudActions.querySelector("[data-reset]")?.addEventListener("click", () => {
       this.audio.resume();
-      this.begin();
+      if (this.activeDrill && (this.mode === "drills" || this.mode === "daily")) {
+        this.beginDrill(this.activeDrill, this.mode);
+      } else {
+        this.begin();
+      }
+    });
+    const copySetupEl = this.hudActions.querySelector<HTMLButtonElement>("[data-copy-setup]");
+    copySetupEl?.addEventListener("click", async () => {
+      if (!this.match) return;
+      const hash = encodeDrillHash({
+        title: "Practice Setup",
+        arenaId: this.match.world.arenaId,
+        p1Pen: this.match.fighters[0].spec.id,
+        p2Pen: this.match.fighters[1].spec.id,
+        p1Pos: this.match.world.pens[0].pos,
+        p1YawDeg: radToDeg(this.match.world.pens[0].angle),
+        p2Pos: this.match.world.pens[1].pos,
+        p2YawDeg: radToDeg(this.match.world.pens[1].angle),
+      });
+      const url = `${location.origin}${location.pathname}${hash}`;
+      try {
+        await navigator.clipboard?.writeText(url);
+        copySetupEl.textContent = "Link Copied!";
+      } catch {
+        location.hash = hash;
+        copySetupEl.textContent = "Hash Set!";
+      }
     });
     this.hudActions.querySelector("[data-box]")?.addEventListener("click", () => {
       this.audio.resume();
-      this.setup(this.mode);
+      if (this.mode === "drills" || this.mode === "daily" || this.mode === "gauntlet") {
+        this.menu();
+      } else {
+        this.setup(this.mode);
+      }
     });
   }
 
@@ -951,22 +1029,116 @@ export class Game {
   private menu(): void {
     this.screen = "menu";
     this.match = null;
+    this.activeDrill = null;
     this.resetTransient();
-    this.hudRoot.innerHTML = "";
+    clearHud(this.hudRoot);
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
     renderMenu(
       this.overlay,
       this.box,
+      todayIsoDate(),
       (go) => {
         this.audio.resume();
-        this.setup(go);
+        this.onMenuSelect(go);
       },
       () => {
         this.audio.resume();
         this.toggleMute();
       },
     );
+  }
+
+  private onMenuSelect(go: Mode): void {
+    if (go === "drills") {
+      this.openDrills();
+    } else if (go === "daily") {
+      this.beginDrill(dailyDrillForDate(todayIsoDate()), "daily");
+    } else if (go === "gauntlet") {
+      this.startGauntlet();
+    } else {
+      this.setup(go);
+    }
+  }
+
+  private openDrills(): void {
+    this.mode = "drills";
+    this.screen = "drills";
+    this.resetTransient();
+    clearHud(this.hudRoot);
+    this.touch.innerHTML = "";
+    this.hudActions.innerHTML = "";
+    renderDrills(
+      this.overlay,
+      this.box,
+      (drill) => {
+        this.audio.resume();
+        this.beginDrill(drill, "drills");
+      },
+      () => {
+        this.audio.resume();
+        this.beginDrill(dailyDrillForDate(todayIsoDate()), "daily");
+      },
+      () => this.menu(),
+    );
+  }
+
+  private beginDrill(drill: DrillDef, mode: "drills" | "daily"): void {
+    this.mode = mode;
+    this.activeDrill = drill;
+    this.drillShotsUsed = 0;
+    this.drillMaxPower = 0;
+    this.match = startDrillMatch(drill, this.box.reducedMotion, modsForSave(this.box, drill.p1Pen));
+    this.contactT = 0.5;
+    this.cam.seat = 0;
+    this.seatTarget = 0;
+    this.resetTransient();
+    this.syncCam();
+    this.screen = "play";
+    this.overlay.innerHTML = "";
+    clearHud(this.hudRoot);
+    this.syncHudActions();
+    this.mountTouchControls();
+  }
+
+  private startGauntlet(): void {
+    this.mode = "gauntlet";
+    this.gauntletWave = 1;
+    this.gauntletSpec = { ...penById(this.box.equipped) };
+    this.gauntletMods = modsForSave(this.box, this.box.equipped);
+    this.gauntletRng = createRng(hashSeed(`${todayIsoDate()}:${this.box.wins}:${Date.now()}`));
+    this.launchGauntletWave();
+  }
+
+  private launchGauntletWave(): void {
+    const { arenaId, bot } = gauntletWaveSetup(this.gauntletWave, this.gauntletRng);
+    const playerFighter: Fighter = {
+      spec: this.gauntletSpec ?? penById(this.box.equipped),
+      mods: { ...this.gauntletMods },
+      name: "You",
+      human: true,
+    };
+    const rivalFighter = botFighter(bot);
+    this.match = startMatch(
+      playerFighter,
+      rivalFighter,
+      { ...DEFAULT_RULES, bestOf: 3, winnerKeeps: false, openingCap: false },
+      this.box.reducedMotion,
+      true,
+      false,
+      arenaId,
+    );
+    this.match.scores = [1, 0]; // 1-KO escalating waves
+    this.contactT = 0.5;
+    this.cam.seat = 0;
+    this.seatTarget = 0;
+    this.resetTransient();
+    this.syncCam();
+    this.screen = "play";
+    this.overlay.innerHTML = "";
+    clearHud(this.hudRoot);
+    this.syncHudActions();
+    this.mountTouchControls();
   }
 
   private setup(mode: Mode): void {
@@ -1229,6 +1401,57 @@ export class Game {
     const isFoul = this.match.inspectFoul !== null;
     const youWon = this.match.winner === 0;
     this.lastResultNotice = "";
+
+    if (!isFoul && this.mode === "gauntlet") {
+      if (youWon) {
+        recordGauntletWave(this.box, this.gauntletWave);
+        this.screen = "gauntlet_draft";
+        const perks = draftPerks(this.gauntletRng);
+        renderGauntletDraft(
+          this.overlay,
+          this.gauntletWave,
+          perks,
+          (perk) => {
+            const base = this.gauntletSpec ?? penById(this.box.equipped);
+            const applied = perk.apply(base, this.gauntletMods);
+            this.gauntletSpec = applied.spec;
+            this.gauntletMods = applied.mods;
+            this.gauntletWave += 1;
+            this.launchGauntletWave();
+          },
+          () => this.menu(),
+        );
+        return;
+      }
+      const cleared = Math.max(0, this.gauntletWave - 1);
+      recordGauntletWave(this.box, cleared);
+      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${cleared >= 3 ? " · Sparkle Neon unlocked!" : ""}`;
+      this.showResultOverlay();
+      return;
+    }
+
+    if (!isFoul && (this.mode === "drills" || this.mode === "daily") && this.activeDrill) {
+      if (youWon) {
+        const stars = scoreDrill(this.drillShotsUsed, this.drillMaxPower, this.activeDrill);
+        recordDrillStars(this.box, this.activeDrill.id, stars);
+        if (this.mode === "daily") {
+          recordDailyClear(this.box, todayIsoDate());
+          this.lastResultNotice = formatDailyShare(
+            todayIsoDate(),
+            stars,
+            this.drillShotsUsed,
+            this.drillMaxPower * 100,
+          );
+        } else {
+          this.lastResultNotice = `${"★".repeat(stars)}${"☆".repeat(3 - stars)} · ${this.drillShotsUsed} flick${this.drillShotsUsed === 1 ? "" : "s"} · ${Math.round(this.drillMaxPower * 100)}% power`;
+        }
+      } else {
+        this.lastResultNotice = "Your pen went off the desk — try again!";
+      }
+      this.showResultOverlay();
+      return;
+    }
+
     if (isFoul) {
       this.lastResultNotice = this.match.foulReason ?? "Inspect failed. Bring a legal pen.";
     } else if (this.mode === "bot") {
@@ -1268,15 +1491,33 @@ export class Game {
       if (youWon) nextBot = nextRival(this.box.beatenBots);
     }
 
+    let nextDrill: DrillDef | null = null;
+    if (!isFoul && this.mode === "drills" && youWon && this.activeDrill && this.activeDrill.num > 0) {
+      nextDrill = DRILLS.find((d) => d.num === this.activeDrill!.num + 1) ?? null;
+    }
+
     const title = isFoul
       ? "Cheat hai"
-      : this.mode === "pass"
-        ? `${this.match.fighters[this.match.winner ?? 0].name} wins!`
-        : youWon
-          ? "Desk hai tera"
-          : "Pen gira";
+      : this.mode === "gauntlet"
+        ? `Gauntlet Over · Wave ${this.gauntletWave}`
+        : this.mode === "daily"
+          ? youWon
+            ? "Daily Cleared!"
+            : "Daily Missed"
+          : this.mode === "drills"
+            ? youWon
+              ? `Drill #${this.activeDrill?.num || ""} Cleared!`
+              : "Drill Failed"
+            : this.mode === "pass"
+              ? `${this.match.fighters[this.match.winner ?? 0].name} wins!`
+              : youWon
+                ? "Desk hai tera"
+                : "Pen gira";
 
-    const shareText = `Last Bench (Class 8-B): ${this.match.fighters[0].name} ${this.match.scores[0]}–${this.match.scores[1]} ${this.match.fighters[1].name} · ${title}`;
+    const shareText =
+      this.mode === "daily" && youWon
+        ? notice
+        : `Last Bench (Class 8-B): ${this.match.fighters[0].name} ${this.match.scores[0]}–${this.match.scores[1]} ${this.match.fighters[1].name} · ${title}`;
 
     renderResult(
       this.overlay,
@@ -1291,15 +1532,23 @@ export class Game {
         nextBot,
         shareText,
         hasReplay: this.match.lastKoReplay.length > 0,
+        nextDrillLabel: nextDrill ? `Next: #${nextDrill.num} ${nextDrill.title} →` : undefined,
       },
       {
         onAgain: () => {
           this.audio.resume();
-          this.begin();
+          if (this.mode === "gauntlet") this.startGauntlet();
+          else if ((this.mode === "drills" || this.mode === "daily") && this.activeDrill) {
+            this.beginDrill(this.activeDrill, this.mode);
+          } else {
+            this.begin();
+          }
         },
         onSetup: () => {
           this.audio.resume();
-          this.setup(this.mode);
+          if (this.mode === "drills") this.openDrills();
+          else if (this.mode === "daily" || this.mode === "gauntlet") this.menu();
+          else this.setup(this.mode);
         },
         onMenu: () => {
           this.audio.resume();
@@ -1315,6 +1564,11 @@ export class Game {
         onReplay: () => {
           this.audio.resume();
           this.startReplay();
+        },
+        onNextDrill: () => {
+          if (!nextDrill) return;
+          this.audio.resume();
+          this.beginDrill(nextDrill, "drills");
         },
       },
     );

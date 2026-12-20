@@ -29,6 +29,12 @@ export const DEFAULT_PREFS: ControlPrefs = {
   crowdSfx: true,
 };
 
+export interface DailyProgress {
+  lastDate: string;
+  streak: number;
+  bestStreak: number;
+}
+
 export interface SaveV2 {
   version: 2;
   owned: string[];
@@ -45,6 +51,9 @@ export interface SaveV2 {
   p2Name: string;
   prefs: ControlPrefs;
   penXp: Record<string, number>;
+  drillStars: Record<string, number>;
+  daily: DailyProgress;
+  gauntletBest: number;
   onboarded: boolean;
 }
 
@@ -73,6 +82,9 @@ export function defaultSave(reducedMotion = detectOsReducedMotion()): SaveV2 {
     p2Name: "P2",
     prefs: { ...DEFAULT_PREFS },
     penXp: {},
+    drillStars: {},
+    daily: { lastDate: "", streak: 0, bestStreak: 0 },
+    gauntletBest: 0,
     onboarded: false,
   };
 }
@@ -144,6 +156,24 @@ export function migrateV1(raw: unknown): SaveV2 {
       if (isValidPenId(id)) penXp[id] = nonNegInt(xp);
     }
   }
+  const drillStars: Record<string, number> = {};
+  if (p.drillStars && typeof p.drillStars === "object" && !Array.isArray(p.drillStars)) {
+    for (const [id, stars] of Object.entries(p.drillStars as Record<string, unknown>)) {
+      if (typeof stars === "number" && Number.isFinite(stars) && stars > 0) {
+        drillStars[id] = Math.min(3, Math.floor(stars));
+      }
+    }
+  }
+  const dailyRaw = p.daily && typeof p.daily === "object" && !Array.isArray(p.daily)
+    ? (p.daily as Record<string, unknown>)
+    : {};
+  const dStreak = nonNegInt(dailyRaw.streak);
+  const daily: DailyProgress = {
+    lastDate: typeof dailyRaw.lastDate === "string" ? dailyRaw.lastDate.slice(0, 10) : "",
+    streak: dStreak,
+    bestStreak: Math.max(dStreak, nonNegInt(dailyRaw.bestStreak)),
+  };
+  const gauntletBest = nonNegInt(p.gauntletBest);
   const hasExplicitReduced = "reducedMotion" in p && typeof p.reducedMotion === "boolean";
   const reducedMotion = hasExplicitReduced ? (p.reducedMotion as boolean) : detectOsReducedMotion();
   const returningV1 = p.version !== 2 && (wins + losses > 0 || beatenBots.length > 0 || "equipped" in p);
@@ -165,6 +195,9 @@ export function migrateV1(raw: unknown): SaveV2 {
     p2Name: typeof p.p2Name === "string" ? cleanName(p.p2Name, "P2") : "P2",
     prefs: sanitizePrefs(p.prefs),
     penXp,
+    drillStars,
+    daily,
+    gauntletBest,
     onboarded,
   };
 }
@@ -201,6 +234,41 @@ export function modsForSave(save: SaveV2, id: string): Mods {
 export function addPenXp(save: SaveV2, id: string, amount: number): SaveV2 {
   if (!isValidPenId(id) || !Number.isFinite(amount) || amount <= 0) return save;
   save.penXp[id] = (save.penXp[id] ?? 0) + Math.floor(amount);
+  saveState(save);
+  return save;
+}
+
+export function totalDrillStars(save: SaveV2): number {
+  return Object.values(save.drillStars).reduce((acc, s) => acc + s, 0);
+}
+
+export function recordDrillStars(save: SaveV2, drillId: string, stars: 1 | 2 | 3): SaveV2 {
+  const prev = save.drillStars[drillId] ?? 0;
+  if (stars > prev) save.drillStars[drillId] = stars;
+  if (totalDrillStars(save) >= 5 && !save.owned.includes("maxtip")) {
+    save.owned.push("maxtip");
+  }
+  saveState(save);
+  return save;
+}
+
+export function recordDailyClear(save: SaveV2, isoDate: string): SaveV2 {
+  if (save.daily.lastDate === isoDate) return save;
+  const prevMs = save.daily.lastDate ? Date.parse(`${save.daily.lastDate}T00:00:00Z`) : Number.NaN;
+  const curMs = Date.parse(`${isoDate}T00:00:00Z`);
+  const isConsecutive = Number.isFinite(prevMs) && Number.isFinite(curMs) && curMs - prevMs === 86_400_000;
+  save.daily.streak = isConsecutive ? save.daily.streak + 1 : 1;
+  if (save.daily.streak > save.daily.bestStreak) save.daily.bestStreak = save.daily.streak;
+  save.daily.lastDate = isoDate;
+  saveState(save);
+  return save;
+}
+
+export function recordGauntletWave(save: SaveV2, wave: number): SaveV2 {
+  if (wave > save.gauntletBest) save.gauntletBest = wave;
+  if (wave >= 3 && !save.owned.includes("sparkle")) {
+    save.owned.push("sparkle");
+  }
   saveState(save);
   return save;
 }

@@ -148,6 +148,78 @@ h3 {
   margin: 16px 0;
 }
 
+.mode-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.mode-row button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  font-size: 13px;
+  background: #143c2e;
+}
+
+.mode-row button span {
+  font-size: 11px;
+  color: #f4e27a;
+}
+
+.drills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.drill-card {
+  text-align: left;
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+}
+
+.drill-card .stars {
+  color: #f4e27a;
+  font-size: 13px;
+}
+
+.drill-card small {
+  font-size: 11px;
+  color: #b7cfc0;
+}
+
+.perks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.perk-card {
+  text-align: left;
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  background: #164433;
+}
+
+.perk-card span {
+  font-size: 12px;
+  color: #cfe3d4;
+}
+
+@media (max-width: 560px) {
+  .mode-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 button,
 select {
   font: inherit;
