@@ -48,7 +48,6 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     await page.goto("/?play=practice");
     await waitFrames(page, 4);
 
-    // Pen 0 starts at (22, 26) with comOffset=0.55; grab slightly left of bead on the barrel (~16, 26)
     const start = await deskToClient(page, 16, 26);
     const end = await deskToClient(page, 22, 16);
     await page.mouse.move(start.x, start.y);
@@ -66,7 +65,6 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     await page.goto("/?play=practice");
     await waitFrames(page, 4);
 
-    // Contact bead at contactT=0.5 is geometric center = pos.x - comOffset (~21.45, 26)
     const bead = await deskToClient(page, 21.45, 26);
     const pull = await deskToClient(page, 8, 26);
     await page.mouse.move(bead.x, bead.y);
@@ -75,6 +73,37 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     await waitFrames(page, 2);
     expect(await getHudText(page)).toContain("AIM");
 
+    await page.mouse.up();
+    await waitFrames(page, 3);
+    expect(await getHudText(page)).toContain("ROLLING");
+    tracker.assertClean();
+  });
+
+  test("pull-anywhere slingshot fires from empty desk and cancel deadzone aborts cleanly", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/?play=practice");
+    await waitFrames(page, 4);
+
+    const anchor = await deskToClient(page, 60, 34);
+    const pulled = await deskToClient(page, 44, 34);
+    await page.mouse.move(anchor.x, anchor.y);
+    await page.mouse.down();
+    await page.mouse.move(pulled.x, pulled.y, { steps: 6 });
+    await waitFrames(page, 2);
+    expect(await getHudText(page)).toContain("AIM");
+
+    // Drag back into cancel deadzone -> HUD shows CANCEL and mouseup aborts cleanly
+    await page.mouse.move(anchor.x, anchor.y, { steps: 6 });
+    await waitFrames(page, 2);
+    expect(await getHudText(page)).toContain("CANCEL");
+    await page.mouse.up();
+    await waitFrames(page, 3);
+    expect(await getHudText(page)).toContain("PLACE");
+
+    // Pull again and release outside -> fires shot!
+    await page.mouse.move(anchor.x, anchor.y);
+    await page.mouse.down();
+    await page.mouse.move(pulled.x, pulled.y, { steps: 6 });
     await page.mouse.up();
     await waitFrames(page, 3);
     expect(await getHudText(page)).toContain("ROLLING");
@@ -103,7 +132,7 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     tracker.assertClean();
   });
 
-  test("touch landscape viewport exposes working touch controls and keeps Skip KO disabled", async ({ browser }) => {
+  test("touch landscape viewport exposes zero-jargon touch controls and keeps Skip KO disabled", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 844, height: 390 },
       hasTouch: true,
@@ -119,6 +148,7 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     const touchBar = page.locator("#touch");
     await expect(touchBar).toBeVisible();
     await expect(touchBar.getByRole("button", { name: "Skip KO" })).toBeDisabled();
+    await expect(touchBar.getByRole("button", { name: "Flick!" })).toBeDisabled();
 
     // Assist button syncs .on class with keyboard V
     const assistBtn = touchBar.getByRole("button", { name: "Assist" });
@@ -128,32 +158,39 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     await assistBtn.click();
     await expect(assistBtn).toHaveClass(/on/);
 
-    // Contact preset buttons
-    await touchBar.getByRole("button", { name: "C clip" }).click();
+    // Contact preset segmented buttons (zero jargon)
+    await touchBar.getByRole("button", { name: "Clip", exact: true }).click();
     await waitFrames(page, 2);
     expect(await getHudText(page)).toContain("contact 92%");
 
-    // Q/E yaw buttons
-    await touchBar.getByRole("button", { name: "E", exact: true }).click();
+    // 0.1° Fine toggle updates step precision on HUD
+    await touchBar.getByRole("button", { name: "0.1° Fine" }).click();
     await waitFrames(page, 2);
-    expect(await getHudText(page)).toContain("yaw 0.25°");
+    expect(await getHudText(page)).toContain("step 0.10°");
 
     tracker.assertClean();
     await context.close();
   });
 
-  test("portrait phone viewport displays rotate prompt", async ({ browser }) => {
+  test("portrait phone viewport renders playable vertical desk with touch bar and zero blocking overlay", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
       isMobile: true,
     });
     const page = await context.newPage();
+    await observeCanvasHud(page);
     const tracker = trackErrors(page);
 
     await page.goto("/?play=bot");
-    await expect(page.locator("#rotate")).toBeVisible();
-    await expect(page.getByText("Turn the phone. The desk is wide.")).toBeVisible();
+    await waitFrames(page, 4);
+
+    await expect(page.locator("#touch")).toBeVisible();
+    await expect(page.locator("#hud")).toBeVisible();
+    expect(await getHudText(page)).toContain("PLACE");
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(overflow).toBe(false);
     tracker.assertClean();
     await context.close();
   });
@@ -177,7 +214,6 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     expect(dims.w).toBe(dims.cw * 2);
     expect(dims.h).toBe(dims.ch * 2);
 
-    // Toggle aim so power bar renders and confirm zero errors
     await page.keyboard.press("Tab");
     await waitFrames(page, 2);
     expect(await getHudText(page)).toContain("power 40%");
@@ -185,7 +221,7 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     await context.close();
   });
 
-  test("hover cursor switches between grab (bead), move (barrel), and crosshair (empty desk)", async ({ page }) => {
+  test("hover cursor switches between grab (bead), move (barrel), ew-resize (rotate), and crosshair (empty desk)", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.goto("/?play=practice");
     await waitFrames(page, 4);
@@ -193,6 +229,10 @@ test.describe("Pointer, wheel, touch, HiDPI, and responsive behavior", () => {
     const bead = await deskToClient(page, 21.45, 26);
     await page.mouse.move(bead.x, bead.y);
     expect(await page.locator("#desk").evaluate((el) => (el as HTMLElement).style.cursor)).toBe("grab");
+
+    const rot = await deskToClient(page, 30.35, 26);
+    await page.mouse.move(rot.x, rot.y);
+    expect(await page.locator("#desk").evaluate((el) => (el as HTMLElement).style.cursor)).toBe("ew-resize");
 
     const barrel = await deskToClient(page, 16, 26);
     await page.mouse.move(barrel.x, barrel.y);

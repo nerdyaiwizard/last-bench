@@ -44,7 +44,9 @@ export async function observeCanvasHud(page: Page): Promise<void> {
 export async function getHudText(page: Page): Promise<string> {
   return page.evaluate(() => {
     const win = window as unknown as { __hudTexts?: string[] };
-    return (win.__hudTexts ?? []).join(" | ");
+    const domHud = document.querySelector("#hud")?.innerText ?? "";
+    const canvasHud = (win.__hudTexts ?? []).join(" | ");
+    return `${domHud} | ${canvasHud}`.trim();
   });
 }
 

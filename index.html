@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#1c3a2e" />
     <meta
       name="description"
@@ -13,7 +13,7 @@
     <meta property="og:title" content="Last Bench — 2000s School Pen Fight" />
     <meta
       property="og:description"
-      content="Two pens. One teak desk. Aim to 0.25°, pull the yellow bead, flick, and knock theirs to the floor."
+      content="Two pens. One teak desk. Aim to 0.25°, pull anywhere to flick, and knock theirs to the floor."
     />
     <meta property="og:image" content="/og-card.png" />
     <meta property="og:image:width" content="1200" />
@@ -31,10 +31,10 @@
     <div id="app">
       <div id="stage">
         <canvas id="desk"></canvas>
+        <div id="hud" class="hud" data-testid="hud"></div>
         <div id="hud-actions" class="hud-actions"></div>
         <div id="touch" class="touch"></div>
         <div id="overlay"></div>
-        <p id="rotate">Turn the phone. The desk is wide.</p>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

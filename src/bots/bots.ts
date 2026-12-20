@@ -1,10 +1,14 @@
 import type { ShotCommand } from "../input/command.ts";
 import type { Fighter } from "../match/match.ts";
+import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
 import type { Mods } from "../pens/roster.ts";
 import { EMPTY_MODS, penById } from "../pens/roster.ts";
-import { clamp, degToRad, radToDeg, v, wrapDeg } from "../physics/vec2.ts";
 import { rayToDeskDist } from "../physics/edge.ts";
+import { simulatePreview } from "../physics/preview.ts";
+import { clamp, degToRad, radToDeg, v, wrapDeg } from "../physics/vec2.ts";
 import { clampToHalf, contactPoint, G, type PenBody, type World } from "../physics/world.ts";
+
+export const BOT_TELEGRAPH_SEC = 0.65;
 
 export interface BotDef {
   id: string;
@@ -91,26 +95,29 @@ export function nextRival(beatenBots: string[]): BotDef | null {
   return BOTS.find((b) => !beatenBots.includes(b.id)) ?? null;
 }
 
-export function botShot(def: BotDef, me: PenBody, them: PenBody, world: World): ShotCommand {
-  // Personality-driven tactical placement inside the bot's legal half.
+export function botShot(
+  def: BotDef,
+  me: PenBody,
+  them: PenBody,
+  world: World,
+  rules: HouseRules = DEFAULT_RULES,
+  rng: () => number = Math.random,
+  opening = false,
+): ShotCommand {
   let place = { x: me.pos.x, y: me.pos.y };
   const margin = me.spec.length * 0.35;
   if (def.id === "monitor") {
-    // Monitor cautiously pulls back toward the safest vertical center away from the back lip.
     const safeX = Math.min(world.desk.w * 0.72, Math.max(world.desk.w * 0.62, me.pos.x - 6));
     const safeY = me.pos.y + (world.desk.d * 0.5 - me.pos.y) * 0.45;
     place = clampToHalf(v(safeX, safeY), me.id, world.desk, margin);
   } else if (def.id === "nephew") {
-    // Sir's Nephew steps closer to the midline to bully with Steel Clone mass.
     const bullyX = Math.max(world.desk.w * 0.58, me.pos.x - 5);
     const bullyY = me.pos.y + (them.pos.y - me.pos.y) * 0.35;
     place = clampToHalf(v(bullyX, bullyY), me.id, world.desk, margin);
   } else if (def.id === "pinky") {
-    // Pinky slightly aligns horizontally for delicate lip-dink angles.
     const yShift = clamp((them.pos.y - me.pos.y) * 0.2, -3.5, 3.5);
     place = clampToHalf(v(me.pos.x, me.pos.y + yShift), me.id, world.desk, margin);
   } else if (def.id === "bunty") {
-    // Bunty shifts slightly off-axis with his taped-up barrel.
     const yOff = me.pos.y > world.desk.d * 0.5 ? -2.2 : 2.2;
     place = clampToHalf(v(Math.max(world.desk.w * 0.6, me.pos.x - 2), me.pos.y + yOff), me.id, world.desk, margin);
   }
@@ -121,23 +128,50 @@ export function botShot(def: BotDef, me: PenBody, them: PenBody, world: World): 
   const dy = them.pos.y - grab.y;
   const dist = Math.hypot(dx, dy);
   const baseDeg = radToDeg(Math.atan2(dy, dx));
-  // Aim offset creates slight angular flavor without breaking along vertical/diagonal angles.
-  const aimDeg = wrapDeg(baseDeg + def.aimOffset * 0.6 + (Math.random() - 0.5) * def.scatter);
-  let power = def.power;
-  if (def.id !== "golu") {
-    const dir = v(Math.cos(degToRad(aimDeg)), Math.sin(degToRad(aimDeg)));
-    const edgeDist = rayToDeskDist(place, dir, world.desk);
-    const desiredTravel = Math.min(edgeDist - 6, dist + 14);
-    const vNeeded = Math.sqrt(Math.max(0, 2 * me.spec.friction * G * Math.max(8, desiredTravel)));
-    const smartPower = vNeeded / me.spec.maxSpeed;
-    // Blend personality power with distance-aware power so bots play competitive shots.
-    power = clamp(def.power * 0.35 + smartPower * 0.65, 0.22, 0.95);
+  const aimDeg = wrapDeg(baseDeg + def.aimOffset * 0.6 + (rng() - 0.5) * def.scatter);
+
+  if (def.id === "golu") {
+    return {
+      place,
+      yawDeg: wrapDeg(radToDeg(me.angle)),
+      contactT: def.contactT,
+      aimDeg,
+      power: def.power,
+    };
   }
-  return {
-    place,
-    yawDeg: wrapDeg(radToDeg(me.angle)),
-    contactT: def.contactT,
-    aimDeg,
-    power,
-  };
+
+  const dir = v(Math.cos(degToRad(aimDeg)), Math.sin(degToRad(aimDeg)));
+  const edgeDist = rayToDeskDist(place, dir, world.desk);
+  const desiredTravel = Math.min(edgeDist - 6, dist + 14);
+  const vNeeded = Math.sqrt(Math.max(0, 2 * me.spec.friction * G * Math.max(8, desiredTravel)));
+  const smartPower = vNeeded / me.spec.maxSpeed;
+  const basePower = clamp(def.power * 0.35 + smartPower * 0.65, 0.22, 0.95);
+  const yawDeg = wrapDeg(radToDeg(me.angle));
+
+  // Score candidate powers with headless preview sim so smart bots avoid blatant self-KOs.
+  const candidates = [basePower, basePower * 0.78, Math.min(0.92, basePower * 1.12), 0.28];
+  let bestCmd: ShotCommand = { place, yawDeg, contactT: def.contactT, aimDeg, power: basePower };
+  let bestScore = -Infinity;
+
+  for (const candP of candidates) {
+    const cmd: ShotCommand = {
+      place,
+      yawDeg,
+      contactT: def.contactT,
+      aimDeg,
+      power: clamp(candP, 0.18, 0.95),
+    };
+    const prev = simulatePreview(world, me.id, cmd, opening, rules, 72);
+    let score = 0;
+    if (prev.hitAt) score += 20;
+    if (prev.opponentOut) score += 60;
+    if (prev.selfOut) score -= 90;
+    score -= Math.abs(cmd.power - basePower) * 12;
+    if (score > bestScore) {
+      bestScore = score;
+      bestCmd = cmd;
+    }
+  }
+
+  return bestCmd;
 }

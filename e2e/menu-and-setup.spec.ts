@@ -23,6 +23,18 @@ test.describe("Menu and Geometry Box setup", () => {
     tracker.assertClean();
   });
 
+  test("menu Sound toggle updates and persists before entering a match", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/");
+    const muteBtn = page.getByRole("button", { name: /Sound:/i });
+    await expect(muteBtn).toHaveText("Sound: On");
+    await muteBtn.click();
+    await expect(muteBtn).toHaveText("Sound: Off");
+    await page.reload();
+    await expect(page.getByRole("button", { name: /Sound:/i })).toHaveText("Sound: Off");
+    tracker.assertClean();
+  });
+
   test("Vs last bench shows Owned vs disabled Win It badges and preserves edits on pen switch", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.goto("/");

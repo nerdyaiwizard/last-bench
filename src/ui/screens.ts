@@ -2,14 +2,15 @@ import { BOTS, nextRival, type BotDef } from "../bots/bots.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { HouseRules } from "../match/rules.ts";
 import { ROSTER, type Mods } from "../pens/roster.ts";
-import type { BoxSave } from "../storage/box.ts";
+import type { ControlPrefs, PortraitPassMode, SaveV2, SightlineMode, TouchMode } from "../storage/save.ts";
 import { cleanName, esc } from "./escape.ts";
+import { detectSetupLegality } from "./legality.ts";
 
 export type Mode = "practice" | "pass" | "bot";
 
 export interface SetupData {
   mode: Mode;
-  box: BoxSave;
+  box: SaveV2;
   rules: HouseRules;
   botId: string;
   p2PenId: string;
@@ -21,6 +22,7 @@ export interface SetupValues {
   p2Mods: Mods;
   rules: HouseRules;
   reducedMotion: boolean;
+  prefs: ControlPrefs;
   botId: string;
   p2PenId: string;
   p1Name: string;
@@ -29,8 +31,9 @@ export interface SetupValues {
 
 export function renderMenu(
   overlay: HTMLElement,
-  box: BoxSave,
+  box: SaveV2,
   onSelect: (mode: Mode) => void,
+  onToggleMute?: () => void,
 ): void {
   const beaten = box.beatenBots.length;
   const stats =
@@ -46,20 +49,26 @@ export function renderMenu(
     <div class="panel home">
       <p class="chalk">Class 8-B · Last bench · Period 6</p>
       <h1>LAST BENCH</h1>
-      <p class="tag">Two pens. One teak desk. Pull the yellow bead to flick, drag the barrel to place, send theirs to the floor.</p>
+      <p class="tag">Two pens. One teak desk. Pull anywhere to flick, drag the barrel to place, send theirs to the floor.</p>
       ${stats}
       <div class="col">
         <button data-go="practice">Practice desk</button>
         <button data-go="pass">Pass &amp; Play</button>
         <button data-go="bot">Vs last bench</button>
       </div>
-      <p class="hint">${esc(KEY_HELP)}</p>
+      <div class="menu-foot">
+        <p class="hint">${esc(KEY_HELP)}</p>
+        <button type="button" class="menu-mute" data-menu-mute>${box.muted ? "Sound: Off" : "Sound: On"}</button>
+      </div>
     </div>`;
-  overlay.querySelectorAll("button").forEach((b) => {
+  overlay.querySelectorAll("button[data-go]").forEach((b) => {
     b.addEventListener("click", () => {
       const go = (b as HTMLButtonElement).dataset.go;
       if (go === "practice" || go === "pass" || go === "bot") onSelect(go);
     });
+  });
+  overlay.querySelector("[data-menu-mute]")?.addEventListener("click", () => {
+    onToggleMute?.();
   });
 }
 
@@ -99,6 +108,7 @@ export function renderSetup(
     onBack: () => void;
     onPickPen: (penId: string) => void;
     onPickRival: (botId: string) => void;
+    onFixLegality?: () => void;
     onStart: () => void;
   },
 ): void {
@@ -115,11 +125,14 @@ export function renderSetup(
   const pens = ROSTER.map((p) => {
     const owned = box.owned.includes(p.id);
     const locked = mode === "bot" && !owned;
+    const xp = box.penXp[p.id] ?? 0;
     const badge = locked
       ? `<span class="pen-badge">Win it</span>`
-      : owned && mode === "bot"
-        ? `<span class="pen-badge">Owned</span>`
-        : "";
+      : xp > 0
+        ? `<span class="pen-badge">${xp} XP</span>`
+        : owned && mode === "bot"
+          ? `<span class="pen-badge">Owned</span>`
+          : "";
     return `<button class="pen ${box.equipped === p.id ? "on" : ""}" data-pen="${esc(p.id)}" ${locked ? "disabled" : ""}>
       <div class="pen-head"><strong>${esc(p.name)}</strong>${badge}</div>
       <span>${esc(p.blurb)}</span>
@@ -146,10 +159,29 @@ export function renderSetup(
          <select id="bot">${bots}</select>`
       : "";
 
+  const legalityIssue =
+    mode === "practice"
+      ? null
+      : detectSetupLegality(
+          rules,
+          box.equipped,
+          p1Mods,
+          mode === "pass" ? p2PenId : undefined,
+          mode === "pass" ? p2Mods : undefined,
+        );
+
+  const legalityBanner = legalityIssue
+    ? `<div class="legality-warn">
+         <span>⚠ ${esc(legalityIssue)}</span>
+         <button type="button" data-fix-legal>Fix loadout</button>
+       </div>`
+    : "";
+
   overlay.innerHTML = `
     <div class="panel setup">
       <button class="back" data-back>← corridor</button>
       <h2>Geometry box</h2>
+      ${legalityBanner}
       <div class="pens">${pens}</div>
       ${mode === "bot" ? `<p class="hint">Win a locked pen by beating its owner with <strong>Winner keeps the pen</strong> enabled — or test every pen freely in Practice &amp; Pass &amp; Play.</p>` : ""}
       <h3>${mode === "pass" ? "Player 1 Jugaad" : "Jugaad"}</h3>
@@ -165,6 +197,30 @@ export function renderSetup(
         <label><input id="hexsnap" type="checkbox" ${rules.hexSnap ? "checked" : ""}> Hex pencil snap</label>
         <label><input id="motion" type="checkbox" ${box.reducedMotion ? "checked" : ""}> Reduced KO motion</label>
       </div>
+      <h3>Controls &amp; Feel</h3>
+      <div class="mods">
+        <label class="inline-select">Touch flick
+          <select id="touchmode">
+            <option value="pull" ${box.prefs.touchMode === "pull" ? "selected" : ""}>Pull anywhere (precise)</option>
+            <option value="swipe" ${box.prefs.touchMode === "swipe" ? "selected" : ""}>Direct swipe (arcade)</option>
+          </select>
+        </label>
+        <label class="inline-select">Sightline
+          <select id="sightline">
+            <option value="balanced" ${box.prefs.sightline === "balanced" ? "selected" : ""}>Balanced</option>
+            <option value="full" ${box.prefs.sightline === "full" ? "selected" : ""}>Full path</option>
+            <option value="off" ${box.prefs.sightline === "off" ? "selected" : ""}>Purist (off)</option>
+          </select>
+        </label>
+        <label class="inline-select">Portrait 2P
+          <select id="passportrait">
+            <option value="flip" ${box.prefs.portraitPassMode === "flip" ? "selected" : ""}>Auto-flip seat</option>
+            <option value="tabletop" ${box.prefs.portraitPassMode === "tabletop" ? "selected" : ""}>Tabletop face-off</option>
+          </select>
+        </label>
+        <label><input id="confirmfire" type="checkbox" ${box.prefs.confirmFire ? "checked" : ""}> Lock &amp; tap Flick button</label>
+        <label><input id="haptics" type="checkbox" ${box.prefs.haptics ? "checked" : ""}> Haptic vibration</label>
+      </div>
       ${mode !== "practice" ? `<label class="inline-select">Match length <select id="bestof"><option value="3" ${rules.bestOf === 3 ? "selected" : ""}>Best of 3 (first to 2)</option><option value="5" ${rules.bestOf === 5 ? "selected" : ""}>Best of 5 (first to 3)</option></select></label>` : ""}
       ${botSection}
       ${passFields}
@@ -172,6 +228,9 @@ export function renderSetup(
     </div>`;
 
   overlay.querySelector("[data-back]")!.addEventListener("click", handlers.onBack);
+  overlay.querySelector("[data-fix-legal]")?.addEventListener("click", () => {
+    handlers.onFixLegality?.();
+  });
   for (const id of ["tape", "p2_tape"]) {
     const tapeInput = overlay.querySelector<HTMLInputElement>(`#${id}`);
     tapeInput?.addEventListener("input", () => {
@@ -215,10 +274,28 @@ export function readSetupValues(
   const botEl = overlay.querySelector<HTMLSelectElement>("#bot");
   const p2El = overlay.querySelector<HTMLSelectElement>("#p2pen");
   const bestOfVal = overlay.querySelector<HTMLSelectElement>("#bestof")?.value;
+  const touchVal = overlay.querySelector<HTMLSelectElement>("#touchmode")?.value;
+  const sightVal = overlay.querySelector<HTMLSelectElement>("#sightline")?.value;
+  const passPortVal = overlay.querySelector<HTMLSelectElement>("#passportrait")?.value;
+
+  const touchMode: TouchMode = touchVal === "swipe" ? "swipe" : touchVal === "pull" ? "pull" : prev.box.prefs.touchMode;
+  const sightline: SightlineMode =
+    sightVal === "full" || sightVal === "off" || sightVal === "balanced" ? sightVal : prev.box.prefs.sightline;
+  const portraitPassMode: PortraitPassMode =
+    passPortVal === "tabletop" ? "tabletop" : passPortVal === "flip" ? "flip" : prev.box.prefs.portraitPassMode;
+
   return {
     p1Mods: readMods(overlay, "", prevP1Mods),
     p2Mods: readMods(overlay, "p2_", prev.p2Mods),
     reducedMotion: Boolean($("motion")?.checked),
+    prefs: {
+      ...prev.box.prefs,
+      touchMode,
+      sightline,
+      portraitPassMode,
+      confirmFire: $("confirmfire") ? Boolean($("confirmfire")!.checked) : prev.box.prefs.confirmFire,
+      haptics: $("haptics") ? Boolean($("haptics")!.checked) : prev.box.prefs.haptics,
+    },
     rules: {
       ...prev.rules,
       centreOut: Boolean($("centre")?.checked),
@@ -249,12 +326,14 @@ export function renderResult(
     statsLine: string;
     nextBot: BotDef | null;
     shareText: string;
+    hasReplay?: boolean;
   },
   handlers: {
     onAgain: () => void;
     onSetup: () => void;
     onMenu: () => void;
     onNextRival: (botId: string) => void;
+    onReplay?: () => void;
   },
 ): void {
   const primaryBtn = opts.isFoul
@@ -264,6 +343,7 @@ export function renderResult(
     !opts.isFoul && opts.nextBot
       ? `<button data-next="${esc(opts.nextBot.id)}">Next rival: ${esc(opts.nextBot.name)} →</button>`
       : "";
+  const replayBtn = !opts.isFoul && opts.hasReplay ? `<button data-replay>▶ Watch Replay</button>` : "";
   const shareBtn = !opts.isFoul ? `<button data-share>Copy result</button>` : "";
   const setupAlt = !opts.isFoul ? `<button data-setup>Geometry box</button>` : "";
 
@@ -276,6 +356,7 @@ export function renderResult(
       <div class="row">
         ${primaryBtn}
         ${nextBtn}
+        ${replayBtn}
         ${shareBtn}
         ${setupAlt}
         <button data-back>Corridor</button>
@@ -285,6 +366,7 @@ export function renderResult(
   overlay.querySelector("[data-again]")?.addEventListener("click", handlers.onAgain);
   overlay.querySelector("[data-setup]")?.addEventListener("click", handlers.onSetup);
   overlay.querySelector("[data-back]")?.addEventListener("click", handlers.onMenu);
+  overlay.querySelector("[data-replay]")?.addEventListener("click", () => handlers.onReplay?.());
   const nextEl = overlay.querySelector<HTMLButtonElement>("[data-next]");
   nextEl?.addEventListener("click", () => handlers.onNextRival(nextEl.dataset.next!));
   const shareEl = overlay.querySelector<HTMLButtonElement>("[data-share]");

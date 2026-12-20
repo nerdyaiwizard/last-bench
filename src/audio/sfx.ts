@@ -1,7 +1,13 @@
+export type MaterialVoice = "plastic" | "wood" | "metal";
+
 export class BenchAudio {
   private ctx: AudioContext | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private lastPlayed = new Map<string, number>();
+  private lastTensionBucket = 0;
+  private slideSrc: AudioBufferSourceNode | null = null;
+  private slideGain: GainNode | null = null;
+  private slideFilter: BiquadFilterNode | null = null;
   muted = false;
 
   private ac(): AudioContext | null {
@@ -18,12 +24,11 @@ export class BenchAudio {
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
     if (this.noiseBuf && this.noiseBuf.sampleRate === ctx.sampleRate) return this.noiseBuf;
     try {
-      const len = Math.floor(ctx.sampleRate * 0.09);
+      const len = Math.floor(ctx.sampleRate * 0.18);
       const buf = ctx.createBuffer(1, len, ctx.sampleRate);
       const data = buf.getChannelData(0);
       for (let i = 0; i < len; i++) {
-        // Slightly shaped noise for an immediate wooden click transient
-        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.45));
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.6));
       }
       this.noiseBuf = buf;
       return buf;
@@ -107,22 +112,85 @@ export class BenchAudio {
     }
   }
 
-  /** Layered filtered noise transient + teak body thump for crisp plastic-on-wood clack. */
-  clack(heavy: boolean): void {
+  /** Layered filtered noise transient + material body thump for crisp desk clack. */
+  clack(heavy: boolean, material: MaterialVoice = "plastic"): void {
     if (!this.cooledDown(heavy ? "clackH" : "clack", heavy ? 55 : 40)) return;
-    // Crisp plastic-on-teak transient burst
+    const bandFreq = material === "wood" ? 560 : material === "metal" ? 1050 : heavy ? 680 : 1200;
     this.noiseBurst(
       "bandpass",
-      heavy ? 680 : 1200,
+      bandFreq,
       heavy ? 2.6 : 3.4,
       heavy ? 0.055 : 0.028,
       heavy ? 0.24 : 0.13,
     );
-    // Bright click overtone for hard barrel contact
     this.noiseBurst("highpass", heavy ? 1800 : 2600, 1.2, heavy ? 0.022 : 0.014, heavy ? 0.1 : 0.06);
-    // Resonant desk/barrel body
+    if (material === "metal") {
+      this.tone(heavy ? 980 : 1380, heavy ? 0.15 : 0.08, "sine", heavy ? 0.08 : 0.045);
+    }
     this.tone(heavy ? 145 : 230, heavy ? 0.08 : 0.042, "triangle", heavy ? 0.11 : 0.055);
     this.tone(heavy ? 88 : 160, 0.045, "sine", heavy ? 0.09 : 0.04);
+  }
+
+  /** Progressive tick cues as pull crosses 25% / 50% / 75% / 96% power thresholds. */
+  updateTension(power: number, active: boolean): number | null {
+    if (!active) {
+      this.lastTensionBucket = 0;
+      return null;
+    }
+    const bucket = power >= 0.96 ? 4 : power >= 0.75 ? 3 : power >= 0.5 ? 2 : power >= 0.25 ? 1 : 0;
+    if (bucket > this.lastTensionBucket) {
+      this.lastTensionBucket = bucket;
+      const pitch = 520 + bucket * 130;
+      this.tone(pitch, 0.022, "triangle", 0.028);
+      return bucket;
+    }
+    if (bucket < this.lastTensionBucket) {
+      this.lastTensionBucket = bucket;
+    }
+    return null;
+  }
+
+  /** Continuous subtle teak slide-scrape foley proportional to pen speed. */
+  updateSlide(speed: number, hex: boolean): void {
+    const ctx = this.ac();
+    if (!ctx || ctx.state !== "running") return;
+    const wantGain = this.muted || speed < 14 ? 0 : Math.min(0.05, (speed / 220) * 0.045);
+    if (wantGain <= 0.001) {
+      if (this.slideGain) {
+        try {
+          this.slideGain.gain.setValueAtTime(0, ctx.currentTime);
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    try {
+      if (!this.slideSrc || !this.slideGain || !this.slideFilter) {
+        const buf = this.getNoiseBuffer(ctx);
+        if (!buf) return;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(hex ? 820 : 1150, ctx.currentTime);
+        filter.Q.setValueAtTime(2.2, ctx.currentTime);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0, ctx.currentTime);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        src.start();
+        this.slideSrc = src;
+        this.slideFilter = filter;
+        this.slideGain = gain;
+      }
+      this.slideFilter.frequency.setValueAtTime((hex ? 740 : 1080) + Math.min(700, speed * 3), ctx.currentTime);
+      this.slideGain.gain.setValueAtTime(wantGain, ctx.currentTime);
+    } catch {
+      /* ignore */
+    }
   }
 
   /** Dry wooden crack for a snapped Hex Pencil. */
@@ -132,6 +200,24 @@ export class BenchAudio {
     this.noiseBurst("bandpass", 920, 4.0, 0.075, 0.28, 0.01);
     this.tone(420, 0.05, "square", 0.09);
     this.tone(180, 0.09, "triangle", 0.12, 0.02);
+  }
+
+  teeter(): void {
+    if (!this.cooledDown("teeter", 160)) return;
+    this.noiseBurst("bandpass", 420, 3.2, 0.045, 0.09);
+    this.tone(190, 0.05, "triangle", 0.04);
+  }
+
+  edgeSave(): void {
+    if (!this.cooledDown("edgeSave", 300)) return;
+    this.tone(140, 0.09, "sine", 0.08);
+    this.tone(210, 0.12, "triangle", 0.06, 0.07);
+  }
+
+  callout(): void {
+    if (!this.cooledDown("callout", 220)) return;
+    this.tone(660, 0.05, "triangle", 0.045);
+    this.tone(880, 0.07, "triangle", 0.04, 0.04);
   }
 
   ink(): void {
@@ -161,7 +247,8 @@ export class BenchAudio {
   }
 }
 
-export function haptic(ms: number, heavy = false): void {
+export function haptic(ms: number, heavy = false, enabled = true): void {
+  if (!enabled) return;
   try {
     void navigator.vibrate?.(heavy ? [ms, 30, ms] : ms);
   } catch {
