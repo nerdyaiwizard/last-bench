@@ -35,6 +35,7 @@ import {
 } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
 import { EMPTY_MODS, penById, type Mods } from "../pens/roster.ts";
+import { simulatePreview, type PreviewResult } from "../physics/preview.ts";
 import type { ReplayFrame } from "../physics/replay.ts";
 import { degToRad, len, radToDeg, wrapDeg, type Vec2 } from "../physics/vec2.ts";
 import { contactPoint } from "../physics/world.ts";
@@ -42,7 +43,7 @@ import { pickOrientation, type Cam } from "../render/camera.ts";
 import { drawMatch, drawReplayFrame, layoutCam, toWorld } from "../render/draw.ts";
 import { losePen, recordMatchResult, winPen } from "../storage/box.ts";
 import { addPenXp, loadSave, modsForSave, saveState, type SaveV2 } from "../storage/save.ts";
-import { renderHud } from "../ui/hud.ts";
+import { clearHud, renderHud } from "../ui/hud.ts";
 import { resolveBotRewardNotice } from "../ui/legality.ts";
 import { readSetupValues, renderMenu, renderResult, renderSetup, type Mode } from "../ui/screens.ts";
 
@@ -128,6 +129,11 @@ export class Game {
     cancelAnimationFrame(this.rafId);
     this.ac.abort();
     this.resizeObserver?.disconnect();
+    this.audio.dispose();
+    this.overlay.innerHTML = "";
+    clearHud(this.hudRoot);
+    this.touch.innerHTML = "";
+    this.hudActions.innerHTML = "";
   }
 
   private me(): Fighter {
@@ -177,12 +183,32 @@ export class Game {
       },
       onFire: (aimDeg: number, power: number) => this.fireShot(aimDeg, power),
       onEnterAim: () => {
-        m.phase = "aim";
+        if (canAct(m) && m.fighters[m.turn].human) m.phase = "aim";
       },
       onEnterPlace: () => {
-        if (m.phase === "aim") m.phase = "place";
+        if (m.phase === "aim" && m.fighters[m.turn].human) m.phase = "place";
       },
     };
+  }
+
+  private syncCam(): void {
+    if (!this.match) return;
+    const orient = pickOrientation(
+      this.viewW,
+      this.viewH,
+      this.mode === "pass" && this.box.prefs.portraitPassMode === "tabletop",
+    );
+    this.cam = layoutCam(
+      this.viewW,
+      this.viewH,
+      this.match.world.desk.w,
+      this.match.world.desk.d,
+      this.cam.seat,
+      this.match.ko,
+      this.match.hitShake,
+      orient,
+      this.match.simClock,
+    );
   }
 
   private bind(): void {
@@ -199,7 +225,7 @@ export class Game {
         return;
       }
       if (this.screen === "replay") {
-        if (e.code === "Escape" || e.code === "Space" || e.code === "Enter") {
+        if (!e.repeat && (e.code === "Escape" || e.code === "Space" || e.code === "Enter")) {
           this.exitReplay();
         }
         return;
@@ -233,7 +259,8 @@ export class Game {
     const clearInputs = () => {
       this.keys.clear();
       this.charging = false;
-      this.input.resetTransient();
+      this.input.cancelAim();
+      if (this.match && this.match.phase === "aim") this.match.phase = "place";
       this.audio.updateTension(0, false);
       this.audio.updateSlide(0, false);
     };
@@ -273,7 +300,7 @@ export class Game {
   }
 
   private toggleMute(): void {
-    this.audio.muted = !this.audio.muted;
+    this.audio.setMuted(!this.audio.muted);
     this.box.muted = this.audio.muted;
     saveState(this.box);
     if (this.screen === "menu") {
@@ -321,18 +348,21 @@ export class Game {
       return;
     }
 
+    const modKey = e.ctrlKey || e.metaKey || e.altKey;
     const prec = this.precision();
     const step = aimStep(prec === "ultra", prec === "coarse");
-    if (e.code === "KeyQ") addYaw(this.match, -step);
-    if (e.code === "KeyE") addYaw(this.match, step);
-    if (e.code === "BracketLeft") this.setContact(this.contactT - 0.04);
-    if (e.code === "BracketRight") this.setContact(this.contactT + 0.04);
-    const preset = CONTACT_PRESETS[e.code];
-    if (preset !== undefined) this.setContact(preset);
-    if (e.code === "KeyV") this.toggleAssist();
-    if (e.code === "KeyR" && this.mode === "practice") {
-      this.begin();
-      return;
+    if (!modKey) {
+      if (e.code === "KeyQ") addYaw(this.match, -step);
+      if (e.code === "KeyE") addYaw(this.match, step);
+      if (e.code === "BracketLeft") this.setContact(this.contactT - 0.04);
+      if (e.code === "BracketRight") this.setContact(this.contactT + 0.04);
+      const preset = CONTACT_PRESETS[e.code];
+      if (preset !== undefined) this.setContact(preset);
+      if (e.code === "KeyV") this.toggleAssist();
+      if (e.code === "KeyR" && this.mode === "practice") {
+        this.begin();
+        return;
+      }
     }
     if (e.code === "ArrowLeft" && !e.repeat) {
       this.enterAim();
@@ -416,6 +446,7 @@ export class Game {
     this.canvas.width = Math.round(this.viewW * dpr);
     this.canvas.height = Math.round(this.viewH * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.syncCam();
   }
 
   private cssPoint(e: PointerEvent): Vec2 {
@@ -436,6 +467,8 @@ export class Game {
     }
     if (!canAct(this.match)) return;
 
+    this.syncCam();
+    const prevId = this.input.activePointerId;
     const client = this.cssPoint(e);
     const world = toWorld(this.cam, client, this.match.world.desk.w, this.match.world.desk.d);
     const ctx = this.controllerCtx();
@@ -450,6 +483,18 @@ export class Game {
       },
       ctx,
     );
+    if (e.button === 2) {
+      this.charging = false;
+      this.audio.updateTension(0, false);
+      if (prevId !== null) {
+        try {
+          if (this.canvas.hasPointerCapture(prevId)) this.canvas.releasePointerCapture(prevId);
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
     if (this.input.activePointerId === e.pointerId) {
       try {
         this.canvas.setPointerCapture(e.pointerId);
@@ -461,6 +506,7 @@ export class Game {
 
   private onMove(e: PointerEvent): void {
     if (!this.match || this.screen !== "play") return;
+    this.syncCam();
     const client = this.cssPoint(e);
     const world = toWorld(this.cam, client, this.match.world.desk.w, this.match.world.desk.d);
 
@@ -498,6 +544,11 @@ export class Game {
 
   private onUp(e: PointerEvent): void {
     if (!this.match || e.pointerId !== this.input.activePointerId) return;
+    if (this.screen !== "play" || !canAct(this.match) || !this.match.fighters[this.match.turn].human) {
+      this.onCancel(e);
+      return;
+    }
+    this.syncCam();
     const client = this.cssPoint(e);
     const world = toWorld(this.cam, client, this.match.world.desk.w, this.match.world.desk.d);
     this.audio.updateTension(0, false);
@@ -514,6 +565,7 @@ export class Game {
   }
 
   private onCancel(e: PointerEvent): void {
+    if (e.pointerId !== this.input.activePointerId) return;
     this.input.pointerCancel(e.pointerId);
     this.charging = false;
     this.audio.updateTension(0, false);
@@ -788,22 +840,7 @@ export class Game {
     }
 
     if (this.screen !== "play" || !this.match) return;
-    const orient = pickOrientation(
-      this.viewW,
-      this.viewH,
-      this.mode === "pass" && this.box.prefs.portraitPassMode === "tabletop",
-    );
-    this.cam = layoutCam(
-      this.viewW,
-      this.viewH,
-      this.match.world.desk.w,
-      this.match.world.desk.d,
-      this.cam.seat,
-      this.match.ko,
-      this.match.hitShake,
-      orient,
-      this.match.simClock,
-    );
+    this.syncCam();
 
     let botTelegraph: { from: Vec2; to: Vec2 } | null = null;
     if (this.botPlanned && this.botWait >= 0.25) {
@@ -818,6 +855,29 @@ export class Game {
       };
     }
 
+    let preview: PreviewResult | null = null;
+    const actor = livePen(this.match);
+    if (
+      this.input.aim &&
+      this.match.fighters[this.match.turn].human &&
+      (this.match.phase === "place" || this.match.phase === "aim") &&
+      this.box.prefs.sightline !== "off"
+    ) {
+      preview = simulatePreview(
+        this.match.world,
+        actor.id,
+        parseShot({
+          place: actor.pos,
+          yawDeg: snapYaw(radToDeg(actor.angle), this.precision()),
+          contactT: this.input.aim.contactT,
+          aimDeg: this.input.aim.aimDeg,
+          power: this.input.aim.power,
+        }),
+        this.match.openingFlick,
+        this.match.rules,
+      );
+    }
+
     drawMatch(this.ctx, this.match, this.cam, this.input.aim, this.contactT, this.viewW, this.viewH, {
       charging: this.charging,
       assist: this.assistOn(),
@@ -826,6 +886,7 @@ export class Game {
       sightline: this.box.prefs.sightline,
       cancelActive: this.input.cancelActive,
       showOnboardingCue: !this.box.onboarded && this.match.shotsThisRound === 0,
+      preview,
       botTelegraph,
       pullLine: this.input.pullLine,
     });
@@ -837,6 +898,7 @@ export class Game {
       replaying: false,
       botThinking: Boolean(this.botPlanned),
       cancelActive: this.input.cancelActive,
+      preview,
     });
   }
 
@@ -1017,6 +1079,7 @@ export class Game {
     this.cam.seat = 0;
     this.seatTarget = 0;
     this.resetTransient();
+    this.syncCam();
 
     if (this.match.inspectFoul !== null) {
       this.result();
@@ -1025,6 +1088,7 @@ export class Game {
 
     this.screen = "play";
     this.overlay.innerHTML = "";
+    clearHud(this.hudRoot);
     this.syncHudActions();
     this.mountTouchControls();
   }
@@ -1084,10 +1148,12 @@ export class Game {
     });
 
     const chargeBtn = this.touch.querySelector<HTMLButtonElement>("[data-charge]")!;
+    let chargePtrId: number | null = null;
     chargeBtn.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
       this.audio.resume();
-      if (!ensureHumanAct()) return;
+      if (!ensureHumanAct() || chargePtrId !== null) return;
+      chargePtrId = ev.pointerId;
       try {
         chargeBtn.setPointerCapture(ev.pointerId);
       } catch {
@@ -1097,14 +1163,20 @@ export class Game {
       this.charging = true;
       if (this.input.aim) this.input.setAim({ ...this.input.aim, power: CHARGE_START });
     });
-    chargeBtn.addEventListener("pointerup", () => {
+    chargeBtn.addEventListener("pointerup", (ev) => {
+      if (ev.pointerId !== chargePtrId) return;
+      chargePtrId = null;
       if (this.charging) {
         this.charging = false;
+        this.audio.updateTension(0, false);
         this.releaseCurrentAim();
       }
     });
-    chargeBtn.addEventListener("pointercancel", () => {
+    chargeBtn.addEventListener("pointercancel", (ev) => {
+      if (ev.pointerId !== chargePtrId) return;
+      chargePtrId = null;
       this.charging = false;
+      this.audio.updateTension(0, false);
     });
 
     this.touch.querySelector("[data-skip]")!.addEventListener("click", () => {
@@ -1125,7 +1197,7 @@ export class Game {
 
   private exitReplay(): void {
     this.screen = "result";
-    this.hudRoot.innerHTML = "";
+    clearHud(this.hudRoot);
     this.hudActions.innerHTML = "";
     this.showResultOverlay();
   }
@@ -1134,7 +1206,7 @@ export class Game {
     if (!this.match || this.screen === "result") return;
     this.screen = "result";
     this.resetTransient();
-    this.hudRoot.innerHTML = "";
+    clearHud(this.hudRoot);
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
 
@@ -1153,8 +1225,11 @@ export class Game {
           if (alreadyOwned) addPenXp(this.box, this.match.fighters[0].spec.id, 150);
           else winPen(this.box, this.match.stolen.id);
         } else {
+          const canLose = this.box.owned.length > 1;
           losePen(this.box, this.match.fighters[0].spec.id);
-          this.lastResultNotice = `${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.`;
+          this.lastResultNotice = canLose
+            ? `${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.`
+            : `${this.match.fighters[0].spec.name} spared (last pen in geometry box).`;
         }
       }
     } else if (this.match.stolen && this.mode === "pass") {

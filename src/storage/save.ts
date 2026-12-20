@@ -78,22 +78,22 @@ export function defaultSave(reducedMotion = detectOsReducedMotion()): SaveV2 {
 }
 
 function sanitizeMods(raw: unknown): Mods {
-  if (!raw || typeof raw !== "object") return { ...EMPTY_MODS };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...EMPTY_MODS };
   const r = raw as Record<string, unknown>;
-  const tapeNum = Number(r.tape);
+  const tapeNum = typeof r.tape === "number" ? r.tape : Number(r.tape);
   const tape = (Number.isFinite(tapeNum) ? Math.max(0, Math.min(3, Math.round(tapeNum))) : 0) as 0 | 1 | 2 | 3;
   return {
     tape,
-    doubleCap: Boolean(r.doubleCap),
-    coin: Boolean(r.coin),
-    rubber: Boolean(r.rubber),
-    extraRefill: Boolean(r.extraRefill),
+    doubleCap: typeof r.doubleCap === "boolean" ? r.doubleCap : false,
+    coin: typeof r.coin === "boolean" ? r.coin : false,
+    rubber: typeof r.rubber === "boolean" ? r.rubber : false,
+    extraRefill: typeof r.extraRefill === "boolean" ? r.extraRefill : false,
   };
 }
 
 function nonNegInt(raw: unknown): number {
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  if (typeof raw !== "number") return 0;
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
 }
 
 function sanitizePrefs(raw: unknown): ControlPrefs {
@@ -144,8 +144,8 @@ export function migrateV1(raw: unknown): SaveV2 {
       if (isValidPenId(id)) penXp[id] = nonNegInt(xp);
     }
   }
-  const hasExplicitReduced = "reducedMotion" in p;
-  const reducedMotion = hasExplicitReduced ? Boolean(p.reducedMotion) : detectOsReducedMotion();
+  const hasExplicitReduced = "reducedMotion" in p && typeof p.reducedMotion === "boolean";
+  const reducedMotion = hasExplicitReduced ? (p.reducedMotion as boolean) : detectOsReducedMotion();
   const returningV1 = p.version !== 2 && (wins + losses > 0 || beatenBots.length > 0 || "equipped" in p);
   const onboarded = typeof p.onboarded === "boolean" ? p.onboarded : returningV1;
 
@@ -155,7 +155,7 @@ export function migrateV1(raw: unknown): SaveV2 {
     equipped,
     mods,
     reducedMotion,
-    muted: Boolean(p.muted),
+    muted: typeof p.muted === "boolean" ? p.muted : false,
     wins,
     losses,
     streak,
@@ -173,12 +173,16 @@ export function loadSave(): SaveV2 {
   try {
     const rawV2 = localStorage.getItem(SAVE_KEY_V2);
     if (rawV2) return migrateV1(JSON.parse(rawV2) as unknown);
+  } catch {
+    /* ignore malformed v2 and try v1 migration */
+  }
+  try {
     const rawV1 = localStorage.getItem(SAVE_KEY_V1);
     if (rawV1) return migrateV1(JSON.parse(rawV1) as unknown);
-    return defaultSave();
   } catch {
-    return defaultSave();
+    /* ignore malformed v1 */
   }
+  return defaultSave();
 }
 
 export function saveState(save: SaveV2): void {

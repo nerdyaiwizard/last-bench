@@ -64,13 +64,13 @@ export function simulatePreview(
     cmd = cmdOrOpening as ShotCommand;
     opening = openingOrRules as boolean;
     rules = rulesOrSteps as HouseRules;
-    maxSteps = maybeMaxSteps ?? 96;
+    maxSteps = maybeMaxSteps ?? 220;
   } else {
     actorId = 0;
     cmd = actorOrCmd;
     opening = cmdOrOpening as boolean;
     rules = openingOrRules as HouseRules;
-    maxSteps = (rulesOrSteps as number | undefined) ?? 96;
+    maxSteps = (rulesOrSteps as number | undefined) ?? 220;
   }
 
   const sim: World = {
@@ -93,7 +93,7 @@ export function simulatePreview(
   let snapped = false;
   let postSteps = 0;
 
-  const dt = 1 / 60;
+  const dt = 1 / 120;
   for (let i = 0; i < maxSteps; i++) {
     const events = stepWorld(sim, dt, rules, { emitVfx: false });
     for (const ev of events) {
@@ -107,14 +107,14 @@ export function simulatePreview(
     }
 
     if (!hitAt) {
-      if (i % 3 === 2) attackerPath.push(copy(actor.pos));
+      if (i % 6 === 5) attackerPath.push(copy(actor.pos));
     } else {
       postSteps += 1;
-      if (postSteps % 3 === 0) {
+      if (postSteps % 6 === 0) {
         attackerPostPath.push(copy(actor.pos));
         opponentPath.push(copy(them.pos));
       }
-      if (postSteps >= 26) break;
+      if (postSteps >= 60) break;
     }
 
     if (worldSettled(sim)) break;

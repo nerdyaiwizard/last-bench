@@ -164,9 +164,9 @@ describe("regression guards", () => {
       expect(box.owned.length).toBeGreaterThan(0);
       expect(box.owned).toContain(box.equipped);
       expect(box.mods["045"]?.tape).toBe(3);
-      expect(box.mods["045"]?.doubleCap).toBe(true);
-      expect(box.reducedMotion).toBe(true);
-      expect(box.muted).toBe(true);
+      expect(box.mods["045"]?.doubleCap).toBe(false);
+      expect(box.reducedMotion).toBe(false);
+      expect(box.muted).toBe(false);
       saveBox(box);
       expect(store.has("last-bench-geometry-box-v2")).toBe(true);
     } finally {

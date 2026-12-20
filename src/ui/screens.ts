@@ -1,7 +1,7 @@
 import { BOTS, nextRival, type BotDef } from "../bots/bots.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { HouseRules } from "../match/rules.ts";
-import { ROSTER, type Mods } from "../pens/roster.ts";
+import { ROSTER, isValidPenId, type Mods } from "../pens/roster.ts";
 import type { ControlPrefs, PortraitPassMode, SaveV2, SightlineMode, TouchMode } from "../storage/save.ts";
 import { cleanName, esc } from "./escape.ts";
 import { detectSetupLegality } from "./legality.ts";
@@ -307,8 +307,8 @@ export function readSetupValues(
       hexSnap: $("hexsnap") ? Boolean($("hexsnap")!.checked) : prev.rules.hexSnap,
       bestOf: bestOfVal === "5" ? 5 : bestOfVal === "3" ? 3 : prev.rules.bestOf,
     },
-    botId: botEl ? botEl.value : prev.botId,
-    p2PenId: p2El ? p2El.value : prev.p2PenId,
+    botId: botEl && BOTS.some((b) => b.id === botEl.value) ? botEl.value : prev.botId,
+    p2PenId: p2El && isValidPenId(p2El.value) ? p2El.value : prev.p2PenId,
     p1Name: $("p1name") ? cleanName($("p1name")!.value, "P1") : prev.box.p1Name,
     p2Name: $("p2name") ? cleanName($("p2name")!.value, "P2") : prev.box.p2Name,
   };

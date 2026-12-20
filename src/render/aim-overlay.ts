@@ -1,6 +1,7 @@
 import { parseShot, snapYaw, type AimPrecision } from "../input/command.ts";
+import { CANCEL_PULL_DIST } from "../input/feel.ts";
 import type { MatchState } from "../match/match.ts";
-import { simulatePreview } from "../physics/preview.ts";
+import { simulatePreview, type PreviewResult } from "../physics/preview.ts";
 import { radToDeg, type Vec2 } from "../physics/vec2.ts";
 import { contactPoint, type PenBody } from "../physics/world.ts";
 import type { SightlineMode } from "../storage/save.ts";
@@ -19,6 +20,7 @@ export interface OverlayControlState {
   muted: boolean;
   sightline: SightlineMode;
   cancelActive: boolean;
+  preview?: PreviewResult | null;
   pullLine?: { from: Vec2; to: Vec2; floating?: boolean } | null;
 }
 
@@ -90,7 +92,7 @@ export function drawAimOverlay(
     ctx.save();
     // Cancel deadzone circle around slingshot anchor
     ctx.beginPath();
-    ctx.arc(pf.x, pf.y, 2 * cam.s, 0, Math.PI * 2);
+    ctx.arc(pf.x, pf.y, CANCEL_PULL_DIST * cam.s, 0, Math.PI * 2);
     ctx.fillStyle = hud.cancelActive ? "rgba(226,59,46,0.28)" : "rgba(255,255,255,0.06)";
     ctx.fill();
     ctx.strokeStyle = hud.cancelActive ? "#e23b2e" : "rgba(255,210,122,0.4)";
@@ -116,20 +118,27 @@ export function drawAimOverlay(
       ctx.font = "700 11px 'Segoe UI', sans-serif";
       ctx.fillStyle = "#ff8a7a";
       ctx.textAlign = "center";
-      ctx.fillText("× Release to cancel", pf.x, pf.y - 2 * cam.s - 8);
+      ctx.fillText("× Release to cancel", pf.x, pf.y - CANCEL_PULL_DIST * cam.s - 8);
     }
     ctx.restore();
   }
 
   if (aim && hud.sightline !== "off") {
-    const cmd = parseShot({
-      place: actor.pos,
-      yawDeg: snapYaw(radToDeg(actor.angle), hud.precision),
-      contactT: aim.contactT,
-      aimDeg: aim.aimDeg,
-      power: aim.power,
-    });
-    const prev = simulatePreview(m.world, actor.id, cmd, m.openingFlick, m.rules);
+    const prev =
+      hud.preview ??
+      simulatePreview(
+        m.world,
+        actor.id,
+        parseShot({
+          place: actor.pos,
+          yawDeg: snapYaw(radToDeg(actor.angle), hud.precision),
+          contactT: aim.contactT,
+          aimDeg: aim.aimDeg,
+          power: aim.power,
+        }),
+        m.openingFlick,
+        m.rules,
+      );
     const hasHit = prev.hitAt !== null;
     const color = prev.selfOut ? "#e23b2e" : hasHit ? "#7dffb2" : "#f4e27a";
 

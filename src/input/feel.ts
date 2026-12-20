@@ -41,7 +41,7 @@ export function pullFromPointer(distCm: number, fullCm = PULL_FULL): number {
 export function rotateHandlePoint(pen: PenBody): Vec2 {
   const { clip } = endpoints(pen);
   const a = v(Math.cos(pen.angle), Math.sin(pen.angle));
-  return add(clip, scale(a, 1.8));
+  return add(clip, scale(a, 2.4));
 }
 
 /** Soft pull toward a target heading when inside the assist cone. */

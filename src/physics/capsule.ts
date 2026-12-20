@@ -154,12 +154,16 @@ export function capsuleManifold(
     return add(p, scale(sub(q, p), t));
   };
 
+  const cLo = { pa: pointOnSeg(nibA, clipA, lo), pb: pointOnSeg(nibB, clipB, lo) };
+  const cHi = { pa: pointOnSeg(nibA, clipA, hi), pb: pointOnSeg(nibB, clipB, hi) };
+  const maxReach = rA + rB + 0.1;
+  const contacts = [cLo, cHi].filter((c) => len(sub(c.pb, c.pa)) <= maxReach);
+  if (contacts.length < 2) {
+    return { n: base.n, overlap: base.overlap, contacts: [{ pa: base.pa, pb: base.pb }] };
+  }
   return {
     n: base.n,
     overlap: base.overlap,
-    contacts: [
-      { pa: pointOnSeg(nibA, clipA, lo), pb: pointOnSeg(nibB, clipB, lo) },
-      { pa: pointOnSeg(nibA, clipA, hi), pb: pointOnSeg(nibB, clipB, hi) },
-    ],
+    contacts,
   };
 }

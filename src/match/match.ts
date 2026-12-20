@@ -63,6 +63,7 @@ export interface MatchState {
   hitShake: number;
   simClock: number;
   rollElapsed: number;
+  replayClock: number;
   turnStartPos: Vec2;
   turnStartAngle: number;
   lastShotContactT: number;
@@ -140,6 +141,7 @@ export function startMatch(
     hitShake: 0,
     simClock: 0,
     rollElapsed: 0,
+    replayClock: 0,
     turnStartPos: copy(world.pens[0].pos),
     turnStartAngle: world.pens[0].angle,
     lastShotContactT: 0.5,
@@ -196,6 +198,7 @@ export function fire(m: MatchState, cmd: ShotCommand): void {
   m.replayBuffer.clear();
   m.replayAcc = 0;
   m.rollElapsed = 0;
+  m.replayClock = 0;
   m.sawHitThisShot = false;
   m.lastShotContactT = cmd.contactT;
   applyShot(livePen(m), cmd, m.openingFlick, m.rules);
@@ -279,16 +282,19 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
       m.ko.loserId === "both"
         ? m.world.pens[0]
         : m.world.pens[m.ko.loserId];
-    const follow = v(loser.pos.x, loser.pos.y + loser.fallZ * 0.35);
+    const follow = v(loser.pos.x, loser.pos.y);
     m.ko = stepKo(m.ko, dt, follow);
     const simDt = dt * m.ko.timeScale;
     if (simDt > 0) {
       const events = stepWorld(m.world, simDt, m.rules);
       processEvents(m, events, flags);
-      m.replayAcc += simDt;
-      if (m.replayAcc >= 1 / 60) {
-        m.replayAcc -= 1 / 60;
-        m.replayBuffer.push(m.world, m.rollElapsed + m.replayAcc);
+      if (m.ko.phase === "hitstop" || m.ko.phase === "slowmo" || m.ko.phase === "floor") {
+        m.replayClock += simDt;
+        m.replayAcc += simDt;
+        if (m.replayAcc >= 1 / 60) {
+          m.replayAcc -= 1 / 60;
+          m.replayBuffer.push(m.world, m.replayClock);
+        }
       }
       if (pairOut(m.world) === "double" && m.ko.kind !== "double") {
         m.ko = promoteToDoubleKo(m.ko);
@@ -301,13 +307,14 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
   if (m.phase !== "rolling") return flags;
 
   m.rollElapsed += dt;
+  m.replayClock += dt;
   const events = stepWorld(m.world, dt, m.rules);
   processEvents(m, events, flags);
 
   m.replayAcc += dt;
   if (m.replayAcc >= 1 / 60) {
     m.replayAcc -= 1 / 60;
-    m.replayBuffer.push(m.world, m.rollElapsed);
+    m.replayBuffer.push(m.world, m.replayClock);
   }
 
   if (m.rollElapsed >= MAX_ROLL_SEC) {
@@ -437,6 +444,7 @@ function resetRound(m: MatchState, opener: 0 | 1): void {
   m.snapFreeze = 0;
   m.hitShake = 0;
   m.rollElapsed = 0;
+  m.replayClock = 0;
   captureTurnOrigin(m);
 }
 

@@ -1,12 +1,11 @@
-import { cappedPower, parseShot, snapYaw, type AimPrecision } from "../input/command.ts";
+import { cappedPower, type AimPrecision } from "../input/command.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { MatchState } from "../match/match.ts";
 import { rayToDeskDist } from "../physics/edge.ts";
-import { simulatePreview } from "../physics/preview.ts";
+import type { PreviewResult } from "../physics/preview.ts";
 import { degToRad, radToDeg, v, wrapDeg } from "../physics/vec2.ts";
 import { travelIfPower } from "../physics/world.ts";
 import type { AimPreview } from "../render/aim-overlay.ts";
-import { esc } from "./escape.ts";
 
 export interface HudViewModel {
   charging: boolean;
@@ -15,6 +14,70 @@ export interface HudViewModel {
   replaying: boolean;
   botThinking: boolean;
   cancelActive: boolean;
+  preview?: PreviewResult | null;
+}
+
+interface HudNodes {
+  p0: HTMLSpanElement;
+  p1: HTMLSpanElement;
+  meta: HTMLSpanElement;
+  phase: HTMLDivElement;
+  telemetry: HTMLDivElement;
+  powerRow: HTMLDivElement;
+  barFill: HTMLDivElement;
+  barCap: HTMLDivElement;
+  powerLabel: HTMLSpanElement;
+}
+
+const mounts = new WeakMap<HTMLElement, HudNodes>();
+
+function ensureMount(root: HTMLElement): HudNodes {
+  const existing = mounts.get(root);
+  if (existing && root.children.length > 0) return existing;
+
+  root.innerHTML = `
+    <div class="hud-top">
+      <div class="hud-score">
+        <span data-hud-p0 class="idle"></span>
+        <span class="idle">–</span>
+        <span data-hud-p1 class="idle"></span>
+        <span data-hud-meta class="meta"></span>
+      </div>
+      <div data-hud-phase class="hud-phase" aria-live="polite"></div>
+      <div data-hud-telemetry class="hud-telemetry"></div>
+      <div data-hud-power class="hud-power" style="display:none">
+        <div class="hud-bar">
+          <div data-hud-fill class="hud-bar-fill"></div>
+          <div data-hud-cap class="hud-bar-cap" style="display:none"></div>
+        </div>
+        <span data-hud-plabel class="hud-power-label"></span>
+      </div>
+    </div>
+    <div class="hud-help"></div>`;
+
+  root.querySelector(".hud-help")!.textContent = KEY_HELP;
+  const nodes: HudNodes = {
+    p0: root.querySelector<HTMLSpanElement>("[data-hud-p0]")!,
+    p1: root.querySelector<HTMLSpanElement>("[data-hud-p1]")!,
+    meta: root.querySelector<HTMLSpanElement>("[data-hud-meta]")!,
+    phase: root.querySelector<HTMLDivElement>("[data-hud-phase]")!,
+    telemetry: root.querySelector<HTMLDivElement>("[data-hud-telemetry]")!,
+    powerRow: root.querySelector<HTMLDivElement>("[data-hud-power]")!,
+    barFill: root.querySelector<HTMLDivElement>("[data-hud-fill]")!,
+    barCap: root.querySelector<HTMLDivElement>("[data-hud-cap]")!,
+    powerLabel: root.querySelector<HTMLSpanElement>("[data-hud-plabel]")!,
+  };
+  mounts.set(root, nodes);
+  return nodes;
+}
+
+export function clearHud(root: HTMLElement): void {
+  mounts.delete(root);
+  root.innerHTML = "";
+}
+
+function setText(el: Element, next: string): void {
+  if (el.textContent !== next) el.textContent = next;
 }
 
 export function renderHud(
@@ -24,6 +87,7 @@ export function renderHud(
   contactT: number,
   vm: HudViewModel,
 ): void {
+  const n = ensureMount(root);
   const p = m.world.pens[m.turn];
   const yaw = wrapDeg(radToDeg(p.angle));
   const aimDeg = aim ? aim.aimDeg : yaw;
@@ -32,6 +96,12 @@ export function renderHud(
   const modeMeta = m.practice
     ? `PRACTICE · ${m.practiceOuts} out${m.practiceOuts === 1 ? "" : "s"}`
     : `BO${m.rules.bestOf}`;
+
+  n.p0.className = p0Active ? "active" : "idle";
+  setText(n.p0, `${p0Active ? "▸ " : ""}${m.fighters[0].name}  ${m.scores[0]}`);
+  n.p1.className = p1Active ? "active" : "idle";
+  setText(n.p1, `${m.scores[1]}  ${m.fighters[1].name}${p1Active ? " ◂" : ""}`);
+  setText(n.meta, modeMeta);
 
   const phaseText = vm.replaying
     ? "REPLAY · kill-cam playback"
@@ -47,51 +117,44 @@ export function renderHud(
               : "AIM · release or Enter to flick · Esc cancel"
           : m.phase.toUpperCase();
 
+  n.phase.className = vm.charging ? "hud-phase charge" : "hud-phase";
+  setText(n.phase, phaseText);
+
   const precLabel =
     vm.precision === "ultra" ? "0.10°" : vm.precision === "coarse" ? "1.50°" : "0.25°";
+  setText(
+    n.telemetry,
+    `yaw ${yaw.toFixed(2)}°  aim ${aimDeg.toFixed(2)}°  contact ${(contactT * 100).toFixed(0)}%  step ${precLabel}  assist ${vm.assist ? "on" : "off"}`,
+  );
 
-  let powerHtml = "";
-  if (aim) {
-    const effPower = cappedPower(aim.power, m.openingFlick, m.rules.openingCap);
-    const isCapped = m.openingFlick && m.rules.openingCap && aim.power > effPower;
-    const dir = v(Math.cos(degToRad(aim.aimDeg)), Math.sin(degToRad(aim.aimDeg)));
-    const edgeDist = rayToDeskDist(p.pos, dir, m.world.desk);
-    const travel = travelIfPower(p, effPower);
-    const cmd = parseShot({
-      place: p.pos,
-      yawDeg: snapYaw(yaw, vm.precision),
-      contactT: aim.contactT,
-      aimDeg: aim.aimDeg,
-      power: aim.power,
-    });
-    const prev = simulatePreview(m.world, m.turn, cmd, m.openingFlick, m.rules, 64);
-    const danger = prev.selfOut || (prev.hitAt === null && travel > edgeDist);
-    const fillCls = danger ? "danger" : vm.charging ? "charge" : "";
-    const capWidth = isCapped ? Math.max(0, (aim.power - effPower) * 100) : 0;
-    const capTag = isCapped ? " · opening cap" : "";
-    const edgeTag = danger ? " · may go off" : prev.opponentOut ? " · K.O. line!" : "";
-
-    powerHtml = `
-      <div class="hud-power">
-        <div class="hud-bar">
-          <div class="hud-bar-fill ${fillCls}" style="width:${(effPower * 100).toFixed(1)}%"></div>
-          ${isCapped ? `<div class="hud-bar-cap" style="left:${(effPower * 100).toFixed(1)}%;width:${capWidth.toFixed(1)}%"></div>` : ""}
-        </div>
-        <span class="hud-power-label ${danger ? "danger" : ""}">power ${(effPower * 100).toFixed(0)}%  travel ~${travel.toFixed(0)}cm${capTag}${edgeTag}</span>
-      </div>`;
+  if (!aim) {
+    n.powerRow.style.display = "none";
+    return;
   }
 
-  root.innerHTML = `
-    <div class="hud-top">
-      <div class="hud-score">
-        <span class="${p0Active ? "active" : "idle"}">${p0Active ? "▸ " : ""}${esc(m.fighters[0].name)}  ${m.scores[0]}</span>
-        <span class="idle">–</span>
-        <span class="${p1Active ? "active" : "idle"}">${m.scores[1]}  ${esc(m.fighters[1].name)}${p1Active ? " ◂" : ""}</span>
-        <span class="meta">${esc(modeMeta)}</span>
-      </div>
-      <div class="hud-phase ${vm.charging ? "charge" : ""}" aria-live="polite">${esc(phaseText)}</div>
-      <div class="hud-telemetry">yaw ${yaw.toFixed(2)}°  aim ${aimDeg.toFixed(2)}°  contact ${(contactT * 100).toFixed(0)}%  step ${precLabel}  assist ${vm.assist ? "on" : "off"}</div>
-      ${powerHtml}
-    </div>
-    <div class="hud-help">${esc(KEY_HELP)}</div>`;
+  n.powerRow.style.display = "flex";
+  const effPower = cappedPower(aim.power, m.openingFlick, m.rules.openingCap);
+  const isCapped = m.openingFlick && m.rules.openingCap && aim.power > effPower;
+  const dir = v(Math.cos(degToRad(aim.aimDeg)), Math.sin(degToRad(aim.aimDeg)));
+  const edgeDist = rayToDeskDist(p.pos, dir, m.world.desk);
+  const travel = travelIfPower(p, effPower);
+  const prev = vm.preview;
+  const danger = prev ? prev.selfOut || (prev.hitAt === null && travel > edgeDist) : travel > edgeDist;
+
+  n.barFill.className = `hud-bar-fill ${danger ? "danger" : vm.charging ? "charge" : ""}`;
+  n.barFill.style.width = `${(effPower * 100).toFixed(1)}%`;
+
+  if (isCapped) {
+    const capWidth = Math.max(0, (aim.power - effPower) * 100);
+    n.barCap.style.display = "block";
+    n.barCap.style.left = `${(effPower * 100).toFixed(1)}%`;
+    n.barCap.style.width = `${capWidth.toFixed(1)}%`;
+  } else {
+    n.barCap.style.display = "none";
+  }
+
+  const capTag = isCapped ? " · opening cap" : "";
+  const edgeTag = danger ? " · may go off" : prev?.opponentOut ? " · K.O. line!" : "";
+  n.powerLabel.className = danger ? "hud-power-label danger" : "hud-power-label";
+  setText(n.powerLabel, `power ${(effPower * 100).toFixed(0)}%  travel ~${travel.toFixed(0)}cm${capTag}${edgeTag}`);
 }

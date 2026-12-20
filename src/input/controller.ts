@@ -63,6 +63,7 @@ export class InputController {
   private movedPx = 0;
   private startedOnBead = false;
   private hasPulledOut = false;
+  private draggedPastDeadzone = false;
   private placeOffset: Vec2 = { x: 0, y: 0 };
   private rotateStartPtrDeg = 0;
   private rotateStartYawDeg = 0;
@@ -79,6 +80,7 @@ export class InputController {
     this.pullLine = null;
     this.cancelActive = false;
     this.hasPulledOut = false;
+    this.draggedPastDeadzone = false;
     this.swipeSamples = [];
   }
 
@@ -88,6 +90,7 @@ export class InputController {
     this.pullLine = null;
     this.cancelActive = false;
     this.hasPulledOut = false;
+    this.draggedPastDeadzone = false;
     this.swipeSamples = [];
   }
 
@@ -96,9 +99,11 @@ export class InputController {
     if (this.dragKind === "rotate") return "rotate";
     if (this.dragKind === "pull" || this.dragKind === "swipe") return "grabbing";
     const bead = contactPoint(pen, contactT);
-    if (Math.hypot(world.x - bead.x, world.y - bead.y) <= BEAD_GRAB_R) return "grab";
+    const distBead = Math.hypot(world.x - bead.x, world.y - bead.y);
     const rotPt = rotateHandlePoint(pen);
-    if (Math.hypot(world.x - rotPt.x, world.y - rotPt.y) <= ROTATE_GRAB_R) return "rotate";
+    const distRot = Math.hypot(world.x - rotPt.x, world.y - rotPt.y);
+    if (distRot <= ROTATE_GRAB_R && (distBead > BEAD_GRAB_R || distRot < distBead)) return "rotate";
+    if (distBead <= BEAD_GRAB_R) return "grab";
     if (Math.hypot(world.x - pen.pos.x, world.y - pen.pos.y) <= GRAB_R) return "move";
     return "crosshair";
   }
@@ -123,6 +128,15 @@ export class InputController {
     this.movedPx = 0;
     this.cancelActive = false;
     this.hasPulledOut = false;
+    this.draggedPastDeadzone = false;
+
+    if (distRot <= ROTATE_GRAB_R && (distBead > BEAD_GRAB_R || distRot < distBead)) {
+      this.dragKind = "rotate";
+      this.startedOnBead = false;
+      this.rotateStartPtrDeg = radToDeg(Math.atan2(ev.world.y - ctx.pen.pos.y, ev.world.x - ctx.pen.pos.x));
+      this.rotateStartYawDeg = radToDeg(ctx.pen.angle);
+      return;
+    }
 
     if (distBead <= BEAD_GRAB_R) {
       this.dragKind = "pull";
@@ -130,14 +144,6 @@ export class InputController {
       this.anchorWorld = { ...bead };
       this.pullLine = { from: { ...bead }, to: { ...ev.world }, floating: false };
       ctx.onEnterAim();
-      return;
-    }
-
-    if (distRot <= ROTATE_GRAB_R) {
-      this.dragKind = "rotate";
-      this.startedOnBead = false;
-      this.rotateStartPtrDeg = radToDeg(Math.atan2(ev.world.y - ctx.pen.pos.y, ev.world.x - ctx.pen.pos.x));
-      this.rotateStartYawDeg = radToDeg(ctx.pen.angle);
       return;
     }
 
@@ -212,6 +218,7 @@ export class InputController {
       return;
     }
 
+    this.draggedPastDeadzone = true;
     this.cancelActive = false;
     ctx.onEnterAim();
     const toward = defaultAimDeg(ctx.pen, ctx.opponent, ctx.contactT, "fine");
@@ -228,6 +235,7 @@ export class InputController {
     const wasCancel = this.cancelActive;
     const moved = this.movedPx;
     const onBead = this.startedOnBead;
+    const pulled = this.draggedPastDeadzone;
     const samples = [...this.swipeSamples];
 
     this.resetTransient();
@@ -267,7 +275,11 @@ export class InputController {
       return;
     }
 
-    if (wasCancel || !this.aim || this.aim.power < 0.04) {
+    if (wasCancel || !pulled || !this.aim || this.aim.power < 0.04) {
+      if (ctx.confirmFire && !wasCancel && this.aim && this.aim.power >= 0.04) {
+        ctx.onEnterAim();
+        return;
+      }
       this.cancelAim();
       ctx.onEnterPlace();
       return;

@@ -290,17 +290,22 @@ function collide(a: PenBody, b: PenBody): StepEvent | null {
     let totalImp = 0;
     let heavy = false;
     let ink = false;
-    let hitAt = m.contacts[0]!.pa;
+    let sumX = 0;
+    let sumY = 0;
+    let hitCount = 0;
     for (const c of m.contacts) {
       const ev = resolveImpulse(a, b, m.n, c.pa, c.pb, share);
       if (ev) {
         totalImp += ev.impulse ?? 0;
         heavy = heavy || ev.heavy;
         ink = ink || ev.kind === "ink";
-        hitAt = ev.at;
+        sumX += ev.at.x;
+        sumY += ev.at.y;
+        hitCount += 1;
       }
     }
     if (totalImp > 1e-3 && (!best || totalImp > (best.impulse ?? 0))) {
+      const hitAt = hitCount > 0 ? v(sumX / hitCount, sumY / hitCount) : m.contacts[0]!.pa;
       best = { kind: ink ? "ink" : "clack", at: hitAt, heavy: heavy || totalImp > 40, impulse: totalImp };
     }
     resolveOverlap(a, b, m);

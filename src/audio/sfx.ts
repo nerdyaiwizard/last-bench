@@ -3,6 +3,7 @@ export type MaterialVoice = "plastic" | "wood" | "metal";
 export class BenchAudio {
   private ctx: AudioContext | null = null;
   private noiseBuf: AudioBuffer | null = null;
+  private flatNoiseBuf: AudioBuffer | null = null;
   private lastPlayed = new Map<string, number>();
   private lastTensionBucket = 0;
   private slideSrc: AudioBufferSourceNode | null = null;
@@ -31,6 +32,22 @@ export class BenchAudio {
         data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.6));
       }
       this.noiseBuf = buf;
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+
+  private getFlatNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+    if (this.flatNoiseBuf && this.flatNoiseBuf.sampleRate === ctx.sampleRate) return this.flatNoiseBuf;
+    try {
+      const len = Math.floor(ctx.sampleRate * 0.4);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      this.flatNoiseBuf = buf;
       return buf;
     } catch {
       return null;
@@ -150,24 +167,58 @@ export class BenchAudio {
     return null;
   }
 
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (muted) this.stopSlide();
+  }
+
+  stopSlide(): void {
+    if (this.slideSrc) {
+      try {
+        this.slideSrc.stop();
+        this.slideSrc.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.slideSrc = null;
+    }
+    if (this.slideGain) {
+      try {
+        this.slideGain.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.slideGain = null;
+    }
+    this.slideFilter = null;
+  }
+
+  dispose(): void {
+    this.stopSlide();
+    if (this.ctx) {
+      try {
+        void this.ctx.close?.();
+      } catch {
+        /* ignore */
+      }
+      this.ctx = null;
+    }
+    this.noiseBuf = null;
+    this.flatNoiseBuf = null;
+  }
+
   /** Continuous subtle teak slide-scrape foley proportional to pen speed. */
   updateSlide(speed: number, hex: boolean): void {
-    const ctx = this.ac();
-    if (!ctx || ctx.state !== "running") return;
-    const wantGain = this.muted || speed < 14 ? 0 : Math.min(0.05, (speed / 220) * 0.045);
-    if (wantGain <= 0.001) {
-      if (this.slideGain) {
-        try {
-          this.slideGain.gain.setValueAtTime(0, ctx.currentTime);
-        } catch {
-          /* ignore */
-        }
-      }
+    if (this.muted || speed < 14) {
+      if (this.slideSrc) this.stopSlide();
       return;
     }
+    const ctx = this.ac();
+    if (!ctx || ctx.state !== "running") return;
+    const wantGain = Math.min(0.05, (speed / 220) * 0.045);
     try {
       if (!this.slideSrc || !this.slideGain || !this.slideFilter) {
-        const buf = this.getNoiseBuffer(ctx);
+        const buf = this.getFlatNoiseBuffer(ctx);
         if (!buf) return;
         const src = ctx.createBufferSource();
         src.buffer = buf;

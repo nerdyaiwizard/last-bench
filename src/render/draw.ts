@@ -1,7 +1,8 @@
 import type { AimPrecision } from "../input/command.ts";
 import type { MatchState } from "../match/match.ts";
+import type { PreviewResult } from "../physics/preview.ts";
 import type { ReplayFrame } from "../physics/replay.ts";
-import type { Vec2 } from "../physics/vec2.ts";
+import { v, type Vec2 } from "../physics/vec2.ts";
 import type { PenBody } from "../physics/world.ts";
 import type { SightlineMode } from "../storage/save.ts";
 import { drawAimOverlay, type AimPreview, type OverlayControlState } from "./aim-overlay.ts";
@@ -21,6 +22,7 @@ export interface ControlHud {
   sightline?: SightlineMode;
   cancelActive?: boolean;
   showOnboardingCue?: boolean;
+  preview?: PreviewResult | null;
   botTelegraph?: { from: Vec2; to: Vec2 } | null;
   pullLine?: { from: Vec2; to: Vec2; floating?: boolean } | null;
 }
@@ -95,6 +97,7 @@ export function drawMatch(
       muted: hud.muted,
       sightline: hud.sightline ?? "balanced",
       cancelActive: Boolean(hud.cancelActive),
+      preview: hud.preview,
       pullLine: hud.pullLine,
     };
     drawAimOverlay(ctx, cam, m, actor, aim, contactT, overlayState);
@@ -142,6 +145,33 @@ export function drawReplayFrame(
     },
   ];
   drawDesk(ctx, cam, dw, dd, replayPens, frame.t);
+  for (const st of m.world.stains) {
+    const p = toScreen(cam, st, dw, dd);
+    ctx.fillStyle = "rgba(18,44,110,0.36)";
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, 10, 6, 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const sh of frame.shards) {
+    const alpha = Math.max(0, 1 - sh.life / sh.maxLife);
+    const dx = Math.cos(sh.angle) * (sh.len / 2);
+    const dy = Math.sin(sh.angle) * (sh.len / 2);
+    const sA = toScreen(cam, v(sh.pos.x - dx, sh.pos.y - dy), dw, dd);
+    const sB = toScreen(cam, v(sh.pos.x + dx, sh.pos.y + dy), dw, dd);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#2b1b09";
+    ctx.lineWidth = Math.max(3, 0.85 * cam.s);
+    ctx.beginPath();
+    ctx.moveTo(sA.x, sA.y);
+    ctx.lineTo(sB.x, sB.y);
+    ctx.stroke();
+    ctx.strokeStyle = sh.fill;
+    ctx.lineWidth = Math.max(2, 0.65 * cam.s);
+    ctx.stroke();
+    ctx.restore();
+  }
   drawPen(ctx, cam, replayPens[0], dw, dd, frame.t, false);
   drawPen(ctx, cam, replayPens[1], dw, dd, frame.t, false);
 
