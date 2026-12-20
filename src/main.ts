@@ -7,3 +7,13 @@ const touch = document.querySelector<HTMLElement>("#touch")!;
 const hudActions = document.querySelector<HTMLElement>("#hud-actions")!;
 const hud = document.querySelector<HTMLElement>("#hud")!;
 new Game(canvas, overlay, touch, hudActions, hud);
+
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  const regSw = () => {
+    void navigator.serviceWorker.register("/sw.js").catch(() => {
+      /* ignore service worker registration errors */
+    });
+  };
+  if (document.readyState === "complete") regSw();
+  else window.addEventListener("load", regSw, { once: true });
+}

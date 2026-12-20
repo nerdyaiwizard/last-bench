@@ -1,0 +1,17 @@
+{
+  "name": "Last Bench — 2000s School Pen Fight",
+  "short_name": "Last Bench",
+  "description": "2000s Indian school desk pen fight. Aim to 0.25°, pull anywhere to flick, and knock theirs to the floor.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c1612",
+  "theme_color": "#1c3a2e",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
