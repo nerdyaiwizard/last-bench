@@ -8,6 +8,7 @@ export function detectSetupLegality(
   p1Mods: Mods,
   p2PenId?: string,
   p2Mods?: Mods,
+  p2Label = "P2",
 ): string | null {
   const p1 = penById(p1PenId);
   if (rules.noMetal && p1.metal) {
@@ -19,10 +20,10 @@ export function detectSetupLegality(
   if (p2PenId) {
     const p2 = penById(p2PenId);
     if (rules.noMetal && p2.metal) {
-      return `P2 (${p2.name}) breaks the No Metal rule.`;
+      return `${p2Label} (${p2.name}) breaks the No Metal rule.`;
     }
     if (rules.originalOnly && p2Mods && visibleCheat(p2Mods)) {
-      return "P2 Coin in barrel breaks Original Pens Only.";
+      return `${p2Label} Coin in barrel breaks Original Pens Only.`;
     }
   }
   return null;

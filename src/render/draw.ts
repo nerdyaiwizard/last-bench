@@ -49,7 +49,7 @@ export function drawMatch(
   paintBackdrop(ctx, viewW, viewH);
   const dw = m.world.desk.w;
   const dd = m.world.desk.d;
-  drawDesk(ctx, cam, dw, dd, m.world.pens, m.simClock);
+  drawDesk(ctx, cam, dw, dd, m.world.pens, m.simClock, m.world.arenaId);
 
   const actor = m.world.pens[m.turn];
   const humanTurn =
@@ -144,7 +144,7 @@ export function drawReplayFrame(
       snapped: frame.pens[1].snapped,
     },
   ];
-  drawDesk(ctx, cam, dw, dd, replayPens, frame.t);
+  drawDesk(ctx, cam, dw, dd, replayPens, frame.t, m.world.arenaId);
   for (const st of m.world.stains) {
     const p = toScreen(cam, st, dw, dd);
     ctx.fillStyle = "rgba(18,44,110,0.36)";

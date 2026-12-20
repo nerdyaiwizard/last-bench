@@ -1,3 +1,4 @@
+import type { ArenaId } from "../desks/arenas.ts";
 import type { ShotCommand } from "../input/command.ts";
 import type { Fighter } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
@@ -15,6 +16,7 @@ export interface BotDef {
   name: string;
   blurb: string;
   penId: string;
+  arenaId: ArenaId;
   mods: Mods;
   power: number;
   contactT: number;
@@ -28,6 +30,7 @@ export const BOTS: BotDef[] = [
     name: "Golu",
     blurb: "Full power. Every time. The teak has heard him coming.",
     penId: "stick10",
+    arenaId: "teak",
     mods: EMPTY_MODS,
     power: 0.92,
     contactT: 0.5,
@@ -39,6 +42,7 @@ export const BOTS: BotDef[] = [
     name: "Pinky",
     blurb: "Tiny precise dinks. She plays the lip, not the hit.",
     penId: "gel",
+    arenaId: "library",
     mods: EMPTY_MODS,
     power: 0.32,
     contactT: 0.18,
@@ -49,7 +53,8 @@ export const BOTS: BotDef[] = [
     id: "bunty",
     name: "Bunty",
     blurb: "Tape monster. Inspect him. He will not care.",
-    penId: "045",
+    penId: "trimax",
+    arenaId: "exam",
     mods: { tape: 3, doubleCap: true, coin: false, rubber: false, extraRefill: false },
     power: 0.7,
     contactT: 0.82,
@@ -61,6 +66,7 @@ export const BOTS: BotDef[] = [
     name: "Monitor",
     blurb: "Plays legal. Reports a coin. Aims like homework.",
     penId: "gripper",
+    arenaId: "lab",
     mods: EMPTY_MODS,
     power: 0.48,
     contactT: 0.5,
@@ -72,6 +78,7 @@ export const BOTS: BotDef[] = [
     name: "Sir's Nephew",
     blurb: "Steel clone. The no-metal rule is mysteriously off.",
     penId: "metal",
+    arenaId: "monsoon",
     mods: EMPTY_MODS,
     power: 0.58,
     contactT: 0.62,
@@ -148,28 +155,34 @@ export function botShot(
   const basePower = clamp(def.power * 0.35 + smartPower * 0.65, 0.22, 0.95);
   const yawDeg = wrapDeg(radToDeg(me.angle));
 
-  // Score candidate powers with headless preview sim so smart bots avoid blatant self-KOs.
-  const candidates = [basePower, basePower * 0.78, Math.min(0.92, basePower * 1.12), 0.28];
+  // Score candidate powers & angles with headless preview sim so smart bots steer around obstacles and avoid self-KOs.
+  const powerOpts = [basePower, basePower * 0.78, Math.min(0.92, basePower * 1.12), 0.28];
+  const angleOffsets = world.obstacles.length > 0 ? [0, -14, 14, -26, 26] : [0];
   let bestCmd: ShotCommand = { place, yawDeg, contactT: def.contactT, aimDeg, power: basePower };
   let bestScore = -Infinity;
 
-  for (const candP of candidates) {
-    const cmd: ShotCommand = {
-      place,
-      yawDeg,
-      contactT: def.contactT,
-      aimDeg,
-      power: clamp(candP, 0.18, 0.95),
-    };
-    const prev = simulatePreview(world, me.id, cmd, opening, rules, 72);
-    let score = 0;
-    if (prev.hitAt) score += 20;
-    if (prev.opponentOut) score += 60;
-    if (prev.selfOut) score -= 90;
-    score -= Math.abs(cmd.power - basePower) * 12;
-    if (score > bestScore) {
-      bestScore = score;
-      bestCmd = cmd;
+  for (const angOff of angleOffsets) {
+    const candAim = wrapDeg(aimDeg + angOff);
+    for (const candP of powerOpts) {
+      const cmd: ShotCommand = {
+        place,
+        yawDeg,
+        contactT: def.contactT,
+        aimDeg: candAim,
+        power: clamp(candP, 0.18, 0.95),
+      };
+      const prev = simulatePreview(world, me.id, cmd, opening, rules, 96);
+      const hitEnemy = prev.opponentPath.length > 1;
+      let score = 0;
+      if (hitEnemy) score += 28;
+      if (prev.opponentOut) score += 65;
+      if (prev.selfOut) score -= 95;
+      score -= Math.abs(angOff) * 0.35;
+      score -= Math.abs(cmd.power - basePower) * 12;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCmd = cmd;
+      }
     }
   }
 

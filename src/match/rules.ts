@@ -6,6 +6,8 @@ export interface HouseRules {
   originalOnly: boolean;
   winnerKeeps: boolean;
   hexSnap: boolean;
+  snapPersists?: boolean;
+  periodSix?: boolean;
   bestOf: 3 | 5;
 }
 
@@ -17,6 +19,8 @@ export const DEFAULT_RULES: HouseRules = {
   originalOnly: false,
   winnerKeeps: false,
   hexSnap: true,
+  snapPersists: false,
+  periodSix: false,
   bestOf: 3,
 };
 

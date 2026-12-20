@@ -137,6 +137,27 @@ export function drawPen(
       }
     }
 
+    // Triangular faceted bevel highlight for Trimax Tank
+    if (p.spec.crossSection === "tri") {
+      ctx.strokeStyle = "rgba(244, 226, 122, 0.55)";
+      ctx.lineWidth = Math.max(1.2, r * 0.34);
+      ctx.beginPath();
+      ctx.moveTo(a.x + dx * 0.14, a.y + dy * 0.14);
+      ctx.lineTo(a.x + dx * 0.86, a.y + dy * 0.86);
+      ctx.stroke();
+    }
+
+    // Glitter dots for Sparkle Neon
+    if (p.spec.id === "sparkle") {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+      for (let s = 0; s < 5; s++) {
+        const t = 0.18 + s * 0.15;
+        ctx.beginPath();
+        ctx.arc(a.x + dx * t, a.y + dy * t, Math.max(1, r * 0.22), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // Specular sheen along barrel top
     ctx.strokeStyle = p.spec.metal ? "rgba(255,255,255,0.5)" : "rgba(255,255,255,0.28)";
     ctx.lineWidth = Math.max(1, r * 0.28);
@@ -144,6 +165,17 @@ export function drawPen(
     ctx.moveTo(a.x - uy * r * 0.42, a.y + ux * r * 0.42);
     ctx.lineTo(b.x - uy * r * 0.42, b.y + ux * r * 0.42);
     ctx.stroke();
+  }
+
+  // Gold fountain nib for Hero Fountain
+  if (p.spec.id === "hero" && !p.mods.doubleCap) {
+    ctx.fillStyle = "#e0b72f";
+    ctx.beginPath();
+    ctx.moveTo(a.x - ux * r * 0.8, a.y - uy * r * 0.8);
+    ctx.lineTo(a.x + ux * r * 0.9 - uy * r * 0.65, a.y + uy * r * 0.9 + ux * r * 0.65);
+    ctx.lineTo(a.x + ux * r * 0.9 + uy * r * 0.65, a.y + uy * r * 0.9 - ux * r * 0.65);
+    ctx.closePath();
+    ctx.fill();
   }
 
   // Tape layers

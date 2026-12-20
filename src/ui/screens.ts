@@ -1,4 +1,5 @@
 import { BOTS, nextRival, type BotDef } from "../bots/bots.ts";
+import { ARENAS, isValidArenaId, type ArenaId } from "../desks/arenas.ts";
 import { KEY_HELP } from "../input/keys.ts";
 import type { HouseRules } from "../match/rules.ts";
 import { ROSTER, isValidPenId, type Mods } from "../pens/roster.ts";
@@ -13,6 +14,7 @@ export interface SetupData {
   box: SaveV2;
   rules: HouseRules;
   botId: string;
+  arenaId: ArenaId;
   p2PenId: string;
   p2Mods: Mods;
 }
@@ -24,6 +26,7 @@ export interface SetupValues {
   reducedMotion: boolean;
   prefs: ControlPrefs;
   botId: string;
+  arenaId: ArenaId;
   p2PenId: string;
   p1Name: string;
   p2Name: string;
@@ -112,10 +115,14 @@ export function renderSetup(
     onStart: () => void;
   },
 ): void {
-  const { mode, box, rules, botId, p2PenId, p2Mods } = data;
+  const { mode, box, rules, botId, arenaId, p2PenId, p2Mods } = data;
   const bots = BOTS.map(
     (b) =>
       `<option value="${esc(b.id)}" ${b.id === botId ? "selected" : ""}>${esc(b.name)} — ${esc(b.blurb)}</option>`,
+  ).join("");
+  const arenas = ARENAS.map(
+    (a) =>
+      `<option value="${esc(a.id)}" ${a.id === arenaId ? "selected" : ""}>${esc(a.name)} — ${esc(a.blurb)}</option>`,
   ).join("");
   const p2Pens = ROSTER.map(
     (p) =>
@@ -159,6 +166,7 @@ export function renderSetup(
          <select id="bot">${bots}</select>`
       : "";
 
+  const activeBot = mode === "bot" ? (BOTS.find((b) => b.id === botId) ?? BOTS[0]!) : null;
   const legalityIssue =
     mode === "practice"
       ? null
@@ -166,8 +174,9 @@ export function renderSetup(
           rules,
           box.equipped,
           p1Mods,
-          mode === "pass" ? p2PenId : undefined,
-          mode === "pass" ? p2Mods : undefined,
+          mode === "pass" ? p2PenId : activeBot?.penId,
+          mode === "pass" ? p2Mods : activeBot?.mods,
+          mode === "pass" ? "P2" : activeBot?.name,
         );
 
   const legalityBanner = legalityIssue
@@ -195,8 +204,11 @@ export function renderSetup(
         <label><input id="original" type="checkbox" ${rules.originalOnly ? "checked" : ""}> Original only (no coin)</label>
         <label><input id="keeps" type="checkbox" ${rules.winnerKeeps ? "checked" : ""}> Winner keeps the pen</label>
         <label><input id="hexsnap" type="checkbox" ${rules.hexSnap ? "checked" : ""}> Hex pencil snap</label>
+        <label><input id="snappersists" type="checkbox" ${rules.snapPersists ? "checked" : ""}> Stub stays snapped</label>
+        <label><input id="periodsix" type="checkbox" ${rules.periodSix ? "checked" : ""}> Period 6 (Sir 12s clock)</label>
         <label><input id="motion" type="checkbox" ${box.reducedMotion ? "checked" : ""}> Reduced KO motion</label>
       </div>
+      <label class="inline-select">Desk surface <select id="arena">${arenas}</select></label>
       <h3>Controls &amp; Feel</h3>
       <div class="mods">
         <label class="inline-select">Touch flick
@@ -272,6 +284,7 @@ export function readSetupValues(
 ): SetupValues {
   const $ = (id: string) => overlay.querySelector<HTMLInputElement>(`#${id}`);
   const botEl = overlay.querySelector<HTMLSelectElement>("#bot");
+  const arenaEl = overlay.querySelector<HTMLSelectElement>("#arena");
   const p2El = overlay.querySelector<HTMLSelectElement>("#p2pen");
   const bestOfVal = overlay.querySelector<HTMLSelectElement>("#bestof")?.value;
   const touchVal = overlay.querySelector<HTMLSelectElement>("#touchmode")?.value;
@@ -305,9 +318,12 @@ export function readSetupValues(
       originalOnly: Boolean($("original")?.checked),
       winnerKeeps: Boolean($("keeps")?.checked),
       hexSnap: $("hexsnap") ? Boolean($("hexsnap")!.checked) : prev.rules.hexSnap,
+      snapPersists: $("snappersists") ? Boolean($("snappersists")!.checked) : prev.rules.snapPersists,
+      periodSix: $("periodsix") ? Boolean($("periodsix")!.checked) : prev.rules.periodSix,
       bestOf: bestOfVal === "5" ? 5 : bestOfVal === "3" ? 3 : prev.rules.bestOf,
     },
     botId: botEl && BOTS.some((b) => b.id === botEl.value) ? botEl.value : prev.botId,
+    arenaId: arenaEl && isValidArenaId(arenaEl.value) ? arenaEl.value : prev.arenaId,
     p2PenId: p2El && isValidPenId(p2El.value) ? p2El.value : prev.p2PenId,
     p1Name: $("p1name") ? cleanName($("p1name")!.value, "P1") : prev.box.p1Name,
     p2Name: $("p2name") ? cleanName($("p2name")!.value, "P2") : prev.box.p2Name,

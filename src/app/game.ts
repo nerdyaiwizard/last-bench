@@ -1,5 +1,6 @@
 import { BenchAudio, haptic, type MaterialVoice } from "../audio/sfx.ts";
 import { BOT_TELEGRAPH_SEC, BOTS, botFighter, botShot, nextRival } from "../bots/bots.ts";
+import type { ArenaId } from "../desks/arenas.ts";
 import {
   clampContact,
   parseShot,
@@ -66,6 +67,7 @@ export class Game {
   private mode: Mode = "bot";
   private rules: HouseRules = { ...DEFAULT_RULES };
   private botId = "golu";
+  private arenaId: ArenaId = "teak";
   private p2PenId = "stick10";
   private p2Mods: Mods = { ...EMPTY_MODS };
   private cam: Cam = { ox: 0, oy: 0, s: 1, seat: 0, cx: 0, cy: 0, baseDeg: 0, mode: "landscape" };
@@ -105,7 +107,9 @@ export class Game {
     if (!ctx) throw new Error("2D canvas context unavailable");
     this.ctx = ctx;
     this.audio.muted = this.box.muted;
-    this.botId = nextRival(this.box.beatenBots)?.id ?? BOTS[0]!.id;
+    const nextBot = nextRival(this.box.beatenBots) ?? BOTS[0]!;
+    this.botId = nextBot.id;
+    this.arenaId = nextBot.arenaId;
     this.attractMatch = startMatch(
       botFighter(BOTS[0]!),
       botFighter(BOTS[1]!),
@@ -979,6 +983,7 @@ export class Game {
         box: this.box,
         rules: this.rules,
         botId: this.botId,
+        arenaId: this.arenaId,
         p2PenId: this.p2PenId,
         p2Mods: this.p2Mods,
       },
@@ -998,6 +1003,8 @@ export class Game {
         onPickRival: (rivalId) => {
           this.readSetup();
           this.botId = rivalId;
+          const rival = BOTS.find((b) => b.id === rivalId);
+          if (rival) this.arenaId = rival.arenaId;
           this.setup(mode);
         },
         onFixLegality: () => {
@@ -1014,6 +1021,12 @@ export class Game {
           }
           if (this.mode === "pass" && this.rules.noMetal && penById(this.p2PenId).metal) {
             this.p2PenId = "045";
+          }
+          if (this.mode === "bot") {
+            const rival = BOTS.find((b) => b.id === this.botId);
+            if (rival && this.rules.noMetal && penById(rival.penId).metal) {
+              this.rules.noMetal = false;
+            }
           }
           saveState(this.box);
           this.setup(mode);
@@ -1035,6 +1048,7 @@ export class Game {
         box: this.box,
         rules: this.rules,
         botId: this.botId,
+        arenaId: this.arenaId,
         p2PenId: this.p2PenId,
         p2Mods: this.p2Mods,
       },
@@ -1048,6 +1062,7 @@ export class Game {
     this.p2Mods = vals.p2Mods;
     this.rules = vals.rules;
     this.botId = vals.botId;
+    this.arenaId = vals.arenaId;
     this.p2PenId = vals.p2PenId;
     saveState(this.box);
   }
@@ -1073,6 +1088,7 @@ export class Game {
       this.box.reducedMotion,
       this.mode !== "practice",
       this.mode === "practice",
+      this.arenaId,
     );
 
     this.contactT = 0.5;
@@ -1292,6 +1308,8 @@ export class Game {
         onNextRival: (rivalId) => {
           this.audio.resume();
           this.botId = rivalId;
+          const rival = BOTS.find((b) => b.id === rivalId);
+          if (rival) this.arenaId = rival.arenaId;
           this.begin();
         },
         onReplay: () => {

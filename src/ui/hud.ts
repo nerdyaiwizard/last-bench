@@ -95,7 +95,9 @@ export function renderHud(
   const p1Active = m.turn === 1 && (m.phase === "place" || m.phase === "aim");
   const modeMeta = m.practice
     ? `PRACTICE · ${m.practiceOuts} out${m.practiceOuts === 1 ? "" : "s"}`
-    : `BO${m.rules.bestOf}`;
+    : m.rules.periodSix && (m.phase === "place" || m.phase === "aim")
+      ? `BO${m.rules.bestOf} · Sir ${m.turnTimer.toFixed(1)}s`
+      : `BO${m.rules.bestOf}`;
 
   n.p0.className = p0Active ? "active" : "idle";
   setText(n.p0, `${p0Active ? "▸ " : ""}${m.fighters[0].name}  ${m.scores[0]}`);

@@ -1,3 +1,4 @@
+import type { ArenaId, DeskArena, DeskObstacle, DeskZone } from "../desks/arenas.ts";
 import type { Mods, PenSpec } from "../pens/roster.ts";
 import { applyMods, inertiaOf } from "../pens/roster.ts";
 import type { ShotCommand } from "../input/command.ts";
@@ -20,6 +21,7 @@ import {
 } from "./vec2.ts";
 import { capsuleManifold, capsuleOverlap, type ContactManifold } from "./capsule.ts";
 import { comOut, computeOverhang, segmentIntersectsDesk, TEAK, type Desk } from "./edge.ts";
+import { pushOutOfObstacles, resolvePenObstacle, zoneFrictionAt } from "./obstacles.ts";
 
 export const G = 980;
 export const REST_V = 2.2;
@@ -76,7 +78,11 @@ export interface PenBody {
 }
 
 export interface World {
+  arenaId: ArenaId;
   desk: Desk;
+  baseFriction: number;
+  obstacles: DeskObstacle[];
+  zones: DeskZone[];
   pens: [PenBody, PenBody];
   stains: Vec2[];
   shards: Shard[];
@@ -322,10 +328,14 @@ export function separatePens(w: World): void {
   }
 }
 
-/** During placement, only displace the active pen so players cannot shove the opponent's pen. */
+/** During placement, only displace the active pen so players cannot shove the opponent's pen or embed in obstacles. */
 export function separatePensForPlacement(w: World, activeId: 0 | 1): void {
   const active = w.pens[activeId];
   const other = w.pens[activeId === 0 ? 1 : 0];
+  if (w.obstacles.length > 0) {
+    pushOutOfObstacles(active, endpoints, w.obstacles);
+    active.pos = clampToHalf(active.pos, activeId, w.desk, active.spec.length * 0.35);
+  }
   if (other.out) return;
   for (let i = 0; i < SOLVER_ITERS; i++) {
     const m = manifold(active, other);
@@ -333,11 +343,12 @@ export function separatePensForPlacement(w: World, activeId: 0 | 1): void {
     const push = Math.max(m.overlap - SLOP, 0);
     if (push <= 0) break;
     active.pos = sub(active.pos, scale(m.n, push));
+    if (w.obstacles.length > 0) pushOutOfObstacles(active, endpoints, w.obstacles);
     active.pos = clampToHalf(active.pos, activeId, w.desk, active.spec.length * 0.35);
   }
 }
 
-function slide(p: PenBody, dt: number): void {
+function slide(p: PenBody, dt: number, frictionScale = 1): void {
   if (p.out) {
     if (p.fallZ >= FLOOR_Z && p.fallVz > 0) {
       p.fallZ = FLOOR_Z;
@@ -366,7 +377,7 @@ function slide(p: PenBody, dt: number): void {
   const perp = v(-a.y, a.x);
   const vPar = dot(p.vel, a);
   const vPerp = dot(p.vel, perp);
-  const mu = p.spec.friction;
+  const mu = p.spec.friction * frictionScale;
   const dropPar = mu * G * dt;
   const dropPerp = mu * p.spec.rollGrip * G * dt;
   const nextPar = Math.abs(vPar) <= dropPar ? 0 : vPar - Math.sign(vPar) * dropPar;
@@ -374,7 +385,7 @@ function slide(p: PenBody, dt: number): void {
   p.vel = add(scale(a, nextPar), scale(perp, nextPerp));
 
   const crossMult = p.spec.crossSection === "hex" ? 1.8 : p.spec.crossSection === "tri" ? 1.4 : 1;
-  const damp = p.spec.angDamp * crossMult;
+  const damp = p.spec.angDamp * crossMult * Math.max(0.75, Math.min(1.5, frictionScale));
   p.omega *= Math.exp(-damp * dt);
   if (Math.abs(p.omega) < 0.05) p.omega = 0;
 }
@@ -406,12 +417,10 @@ export function markOuts(w: World, rules: HouseRules): StepEvent[] {
   return events;
 }
 
-function snapHexPencil(p: PenBody, hitAt: Vec2, w: World, impulse: number): StepEvent | null {
-  if (!p.spec.hex || p.snapped) return null;
-  const oldLen = p.spec.length;
-  const stubLen = Math.max(8.5, oldLen * 0.58);
-  const brokenLen = Math.max(2.5, oldLen - stubLen);
-  const { nib } = endpoints(p);
+/** Apply snapped-stub geometry to a Hex Pencil without spawning shard VFX (for persistent match damage). */
+export function applyHexStub(p: PenBody): void {
+  if (!p.spec.hex || p.snapped) return;
+  const stubLen = Math.max(8.5, p.spec.length * 0.58);
   p.snapped = true;
   p.spec = {
     ...p.spec,
@@ -419,6 +428,15 @@ function snapHexPencil(p: PenBody, hitAt: Vec2, w: World, impulse: number): Step
     mass: Math.max(3.2, p.spec.mass * 0.68),
     comOffset: p.spec.comOffset * 0.5,
   };
+}
+
+function snapHexPencil(p: PenBody, hitAt: Vec2, w: World, impulse: number): StepEvent | null {
+  if (!p.spec.hex || p.snapped) return null;
+  const oldLen = p.spec.length;
+  const stubLen = Math.max(8.5, oldLen * 0.58);
+  const brokenLen = Math.max(2.5, oldLen - stubLen);
+  const { nib } = endpoints(p);
+  applyHexStub(p);
   const a = axis(p.angle);
   const perp = v(-a.y, a.x);
   const sideSign = dot(sub(hitAt, p.pos), perp) >= 0 ? -1 : 1;
@@ -524,7 +542,23 @@ export function stepWorld(
   const steps = Math.min(24, Math.max(1, Math.ceil((maxSweepSpeed * dt) / Math.max(0.25 * minR, 0.08))));
   const h = dt / steps;
   for (let i = 0; i < steps; i++) {
-    for (const p of w.pens) slide(p, h);
+    for (const p of w.pens) {
+      const fScale = w.baseFriction * (w.zones.length > 0 ? zoneFrictionAt(w.zones, p.pos) : 1);
+      slide(p, h, fScale);
+    }
+    if (w.obstacles.length > 0) {
+      for (const p of w.pens) {
+        if (p.out) continue;
+        for (const obs of w.obstacles) {
+          const { nib, clip } = endpoints(p);
+          const obsEv = resolvePenObstacle(p, nib, clip, obs);
+          if (obsEv) {
+            events.push(obsEv);
+            if (emitVfx && obsEv.heavy) spawnBurst(w, obsEv.at, 6, "#d7dde4", 28, 4.4);
+          }
+        }
+      }
+    }
     const c = collide(w.pens[0], w.pens[1]);
     if (c) {
       events.push(c);
@@ -567,16 +601,26 @@ export function defaultSpots(desk: Desk = TEAK): [Vec2, Vec2] {
   return [v(desk.w * 0.22, desk.d * 0.5), v(desk.w * 0.78, desk.d * 0.5)];
 }
 
+function isArena(d: Desk | DeskArena): d is DeskArena {
+  return "id" in d && "obstacles" in d;
+}
+
 export function makeWorld(
   specA: PenSpec,
   specB: PenSpec,
   modsA: Mods,
   modsB: Mods,
-  desk: Desk = TEAK,
+  deskOrArena: Desk | DeskArena = TEAK,
 ): World {
+  const desk: Desk = { w: deskOrArena.w, d: deskOrArena.d };
   const [pa, pb] = defaultSpots(desk);
+  const arena = isArena(deskOrArena) ? deskOrArena : null;
   return {
+    arenaId: arena?.id ?? "teak",
     desk,
+    baseFriction: arena?.baseFriction ?? 1,
+    obstacles: arena ? arena.obstacles.map((o) => ({ ...o })) : [],
+    zones: arena ? arena.zones.map((z) => ({ ...z })) : [],
     pens: [
       makeBody(0, specA, modsA, pa, 0),
       makeBody(1, specB, modsB, pb, Math.PI),

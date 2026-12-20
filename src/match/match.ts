@@ -1,10 +1,12 @@
 import { promoteToDoubleKo, startKo, stepKo, skipKo, type KoState } from "../cinema/ko.ts";
+import { arenaById, type ArenaId } from "../desks/arenas.ts";
 import type { ShotCommand } from "../input/command.ts";
 import { DEFAULT_RULES, matchOver, type HouseRules } from "./rules.ts";
 import type { Mods, PenSpec } from "../pens/roster.ts";
 import { visibleCheat } from "../pens/roster.ts";
 import { ReplayBuffer, type ReplayFrame } from "../physics/replay.ts";
 import {
+  applyHexStub,
   applyShot,
   atRest,
   clampToHalf,
@@ -22,6 +24,7 @@ import { copy, type Vec2, v } from "../physics/vec2.ts";
 export type Phase = "place" | "aim" | "rolling" | "cinema" | "between" | "over";
 
 export const MAX_ROLL_SEC = 8.0;
+export const PERIOD_SIX_SEC = 12.0;
 
 export interface Fighter {
   spec: PenSpec;
@@ -72,6 +75,8 @@ export interface MatchState {
   replayBuffer: ReplayBuffer;
   lastKoReplay: ReplayFrame[];
   replayAcc: number;
+  snappedPersist: [boolean, boolean];
+  turnTimer: number;
 }
 
 export interface StepMatchFlags {
@@ -112,9 +117,11 @@ export function startMatch(
   reducedMotion = false,
   cinemaOn = true,
   practice = false,
+  arenaId: ArenaId = "teak",
 ): MatchState {
   const foul = practice ? null : inspectFoulDetails(rules, [a, b]);
-  const world = makeWorld(a.spec, b.spec, a.mods, b.mods);
+  const arena = arenaById(arenaId);
+  const world = makeWorld(a.spec, b.spec, a.mods, b.mods, arena);
   return {
     world,
     rules,
@@ -150,6 +157,8 @@ export function startMatch(
     replayBuffer: new ReplayBuffer(180),
     lastKoReplay: [],
     replayAcc: 0,
+    snappedPersist: [false, false],
+    turnTimer: PERIOD_SIX_SEC,
   };
 }
 
@@ -241,6 +250,7 @@ function processEvents(
       m.sawHitThisShot = true;
       m.snapBanner = 1.6;
       m.lastImpact = e.at;
+      m.snappedPersist = [Boolean(m.world.pens[0].snapped), Boolean(m.world.pens[1].snapped)];
       if (!m.reducedMotion) {
         m.snapFreeze = 0.055;
         m.hitShake = 1;
@@ -275,6 +285,18 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
   if (m.snapFreeze > 0) {
     m.snapFreeze = Math.max(0, m.snapFreeze - dt);
     return flags;
+  }
+
+  if (m.rules.periodSix && !m.practice && (m.phase === "place" || m.phase === "aim")) {
+    m.turnTimer -= dt;
+    if (m.turnTimer <= 0) {
+      m.turnTimer = PERIOD_SIX_SEC;
+      m.turn = m.turn === 0 ? 1 : 0;
+      m.phase = "place";
+      captureTurnOrigin(m);
+      showCallout(m, "SIR DEKH RAHE HAIN!", "danger");
+      return flags;
+    }
   }
 
   if (m.phase === "cinema" && m.ko) {
@@ -370,11 +392,13 @@ function resolveRound(m: MatchState): void {
     if (m.practice) {
       m.turn = 0;
       m.phase = "place";
+      m.turnTimer = PERIOD_SIX_SEC;
       captureTurnOrigin(m);
       return;
     }
     m.turn = m.turn === 0 ? 1 : 0;
     m.phase = "place";
+    m.turnTimer = PERIOD_SIX_SEC;
     captureTurnOrigin(m);
     return;
   }
@@ -425,13 +449,18 @@ function finishCinema(m: MatchState): void {
 }
 
 function resetRound(m: MatchState, opener: 0 | 1): void {
+  const arena = arenaById(m.world.arenaId);
   m.world = makeWorld(
     m.fighters[0].spec,
     m.fighters[1].spec,
     m.fighters[0].mods,
     m.fighters[1].mods,
-    m.world.desk,
+    arena,
   );
+  if (m.rules.snapPersists) {
+    if (m.snappedPersist[0]) applyHexStub(m.world.pens[0]);
+    if (m.snappedPersist[1]) applyHexStub(m.world.pens[1]);
+  }
   m.opener = opener;
   m.turn = opener;
   m.openingFlick = true;
@@ -445,6 +474,7 @@ function resetRound(m: MatchState, opener: 0 | 1): void {
   m.hitShake = 0;
   m.rollElapsed = 0;
   m.replayClock = 0;
+  m.turnTimer = PERIOD_SIX_SEC;
   captureTurnOrigin(m);
 }
 

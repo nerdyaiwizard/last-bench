@@ -74,7 +74,11 @@ export function simulatePreview(
   }
 
   const sim: World = {
+    arenaId: world.arenaId,
     desk: world.desk,
+    baseFriction: world.baseFriction,
+    obstacles: world.obstacles,
+    zones: world.zones,
     pens: [cloneBody(world.pens[0]), cloneBody(world.pens[1])],
     stains: [],
     shards: [],
