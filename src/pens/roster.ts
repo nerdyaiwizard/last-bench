@@ -14,6 +14,8 @@ export const EMPTY_MODS: Mods = {
   extraRefill: false,
 };
 
+export type CrossSection = "round" | "hex" | "tri";
+
 export interface PenSpec {
   id: string;
   name: string;
@@ -29,6 +31,9 @@ export interface PenSpec {
   comOffset: number;
   /** desk kinetic friction */
   friction: number;
+  /** lateral roll multiplier relative to lengthwise slide (lower = rolls easily sideways) */
+  rollGrip: number;
+  crossSection: CrossSection;
   restitution: number;
   angDamp: number;
   hex: boolean;
@@ -51,6 +56,8 @@ export const ROSTER: PenSpec[] = [
     radius: 0.38,
     comOffset: 0.15,
     friction: 0.15,
+    rollGrip: 0.68,
+    crossSection: "round",
     restitution: 0.38,
     angDamp: 2.4,
     hex: false,
@@ -71,6 +78,8 @@ export const ROSTER: PenSpec[] = [
     radius: 0.4,
     comOffset: 0,
     friction: 0.22,
+    rollGrip: 1.65,
+    crossSection: "hex",
     restitution: 0.28,
     angDamp: 9.5,
     hex: true,
@@ -91,6 +100,8 @@ export const ROSTER: PenSpec[] = [
     radius: 0.48,
     comOffset: 0.55,
     friction: 0.18,
+    rollGrip: 0.78,
+    crossSection: "round",
     restitution: 0.33,
     angDamp: 3.1,
     hex: false,
@@ -111,6 +122,8 @@ export const ROSTER: PenSpec[] = [
     radius: 0.52,
     comOffset: 0.4,
     friction: 0.27,
+    rollGrip: 1.12,
+    crossSection: "round",
     restitution: 0.3,
     angDamp: 4.2,
     hex: false,
@@ -131,6 +144,8 @@ export const ROSTER: PenSpec[] = [
     radius: 0.44,
     comOffset: 0.35,
     friction: 0.12,
+    rollGrip: 0.65,
+    crossSection: "round",
     restitution: 0.4,
     angDamp: 2.6,
     hex: false,
@@ -151,6 +166,8 @@ export const ROSTER: PenSpec[] = [
     radius: 0.5,
     comOffset: 0.7,
     friction: 0.2,
+    rollGrip: 0.85,
+    crossSection: "round",
     restitution: 0.22,
     angDamp: 3.8,
     hex: false,

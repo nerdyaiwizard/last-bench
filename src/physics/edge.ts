@@ -67,3 +67,53 @@ export function classifyPair(
 export function hangingIn(com: Vec2, tip: Vec2, desk: Desk): boolean {
   return !comOut(com, desk) && comOut(tip, desk);
 }
+
+export interface OverhangInfo {
+  ratio: number;
+  edgeNormal: Vec2;
+  tipOut: boolean;
+}
+
+/** Measure how precariously a pen hangs off any desk lip while its COM stays on the wood. */
+export function computeOverhang(nib: Vec2, clip: Vec2, com: Vec2, desk: Desk): OverhangInfo {
+  const normalFor = (p: Vec2): Vec2 => {
+    if (p.x < 0) return { x: -1, y: 0 };
+    if (p.x > desk.w) return { x: 1, y: 0 };
+    if (p.y < 0) return { x: 0, y: -1 };
+    if (p.y > desk.d) return { x: 0, y: 1 };
+    return { x: 0, y: 0 };
+  };
+  if (comOut(com, desk)) {
+    return { ratio: 1, edgeNormal: normalFor(com), tipOut: true };
+  }
+  const segLen = Math.hypot(clip.x - nib.x, clip.y - nib.y);
+  if (segLen < 1e-6) return { ratio: 0, edgeNormal: { x: 0, y: 0 }, tipOut: false };
+  const dx = clip.x - nib.x;
+  const dy = clip.y - nib.y;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: [number, number][] = [
+    [-dx, nib.x],
+    [dx, desk.w - nib.x],
+    [-dy, nib.y],
+    [dy, desk.d - nib.y],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-12) {
+      if (q < 0) return { ratio: 1, edgeNormal: normalFor(nib), tipOut: true };
+    } else {
+      const r = q / p;
+      if (p < 0) t0 = Math.max(t0, r);
+      else t1 = Math.min(t1, r);
+    }
+  }
+  if (t0 > t1) return { ratio: 1, edgeNormal: normalFor(nib), tipOut: true };
+  const outsideFrac = Math.max(0, t0) + Math.max(0, 1 - t1);
+  if (outsideFrac <= 1e-4) {
+    return { ratio: 0, edgeNormal: { x: 0, y: 0 }, tipOut: false };
+  }
+  const outTip = t0 > 1 - t1 ? nib : clip;
+  // An un-tipped pen can hang up to ~50% of its length; normalize 0..0.5 -> 0..1
+  const ratio = Math.min(0.99, outsideFrac / 0.5);
+  return { ratio, edgeNormal: normalFor(outTip), tipOut: true };
+}

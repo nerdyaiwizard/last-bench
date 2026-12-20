@@ -105,3 +105,61 @@ export function capsuleOverlap(
   if (len(n) < 1e-8) n = v(1, 0);
   return { n, overlap: minD - hit.dist, pa: hit.pa, pb: hit.pb };
 }
+
+export interface ContactManifold {
+  n: Vec2;
+  overlap: number;
+  contacts: Array<{ pa: Vec2; pb: Vec2 }>;
+}
+
+/** 1- or 2-point contact manifold; splits parallel broadside contacts to avoid seesaw chatter. */
+export function capsuleManifold(
+  nibA: Vec2,
+  clipA: Vec2,
+  rA: number,
+  nibB: Vec2,
+  clipB: Vec2,
+  rB: number,
+): ContactManifold | null {
+  const base = capsuleOverlap(nibA, clipA, rA, nibB, clipB, rB);
+  if (!base) return null;
+  const dirA = sub(clipA, nibA);
+  const dirB = sub(clipB, nibB);
+  const lenA = len(dirA);
+  const lenB = len(dirB);
+  if (lenA < 1e-6 || lenB < 1e-6) {
+    return { n: base.n, overlap: base.overlap, contacts: [{ pa: base.pa, pb: base.pb }] };
+  }
+  const uA = scale(dirA, 1 / lenA);
+  const uB = scale(dirB, 1 / lenB);
+  if (Math.abs(dot(uA, uB)) <= 0.96) {
+    return { n: base.n, overlap: base.overlap, contacts: [{ pa: base.pa, pb: base.pb }] };
+  }
+
+  const a0 = dot(nibA, uA);
+  const a1 = dot(clipA, uA);
+  const b0 = dot(nibB, uA);
+  const b1 = dot(clipB, uA);
+  const lo = Math.max(Math.min(a0, a1), Math.min(b0, b1));
+  const hi = Math.min(Math.max(a0, a1), Math.max(b0, b1));
+  if (hi - lo <= 0.6) {
+    return { n: base.n, overlap: base.overlap, contacts: [{ pa: base.pa, pb: base.pb }] };
+  }
+
+  const pointOnSeg = (p: Vec2, q: Vec2, sVal: number): Vec2 => {
+    const p0 = dot(p, uA);
+    const p1 = dot(q, uA);
+    const denom = p1 - p0;
+    const t = Math.abs(denom) < 1e-8 ? 0.5 : clamp((sVal - p0) / denom, 0, 1);
+    return add(p, scale(sub(q, p), t));
+  };
+
+  return {
+    n: base.n,
+    overlap: base.overlap,
+    contacts: [
+      { pa: pointOnSeg(nibA, clipA, lo), pb: pointOnSeg(nibB, clipB, lo) },
+      { pa: pointOnSeg(nibA, clipA, hi), pb: pointOnSeg(nibB, clipB, hi) },
+    ],
+  };
+}

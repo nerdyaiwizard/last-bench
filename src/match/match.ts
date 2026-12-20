@@ -3,6 +3,7 @@ import type { ShotCommand } from "../input/command.ts";
 import { DEFAULT_RULES, matchOver, type HouseRules } from "./rules.ts";
 import type { Mods, PenSpec } from "../pens/roster.ts";
 import { visibleCheat } from "../pens/roster.ts";
+import { ReplayBuffer, type ReplayFrame } from "../physics/replay.ts";
 import {
   applyShot,
   atRest,
@@ -20,12 +21,20 @@ import { copy, type Vec2, v } from "../physics/vec2.ts";
 
 export type Phase = "place" | "aim" | "rolling" | "cinema" | "between" | "over";
 
+export const MAX_ROLL_SEC = 8.0;
+
 export interface Fighter {
   spec: PenSpec;
   mods: Mods;
   name: string;
   human: boolean;
   botId?: string;
+}
+
+export interface StyleCallout {
+  text: string;
+  tone: "gold" | "ink" | "danger";
+  ttl: number;
 }
 
 export interface MatchState {
@@ -52,6 +61,25 @@ export interface MatchState {
   snapBanner: number;
   snapFreeze: number;
   hitShake: number;
+  simClock: number;
+  rollElapsed: number;
+  turnStartPos: Vec2;
+  turnStartAngle: number;
+  lastShotContactT: number;
+  sawHitThisShot: boolean;
+  callout: StyleCallout | null;
+  replayBuffer: ReplayBuffer;
+  lastKoReplay: ReplayFrame[];
+  replayAcc: number;
+}
+
+export interface StepMatchFlags {
+  clack: boolean;
+  heavy: boolean;
+  ink: boolean;
+  snap: boolean;
+  teeter: boolean;
+  nearSave: boolean;
 }
 
 export function inspectFoulDetails(
@@ -85,8 +113,9 @@ export function startMatch(
   practice = false,
 ): MatchState {
   const foul = practice ? null : inspectFoulDetails(rules, [a, b]);
+  const world = makeWorld(a.spec, b.spec, a.mods, b.mods);
   return {
-    world: makeWorld(a.spec, b.spec, a.mods, b.mods),
+    world,
     rules,
     fighters: [a, b],
     turn: 0,
@@ -109,6 +138,16 @@ export function startMatch(
     snapBanner: 0,
     snapFreeze: 0,
     hitShake: 0,
+    simClock: 0,
+    rollElapsed: 0,
+    turnStartPos: copy(world.pens[0].pos),
+    turnStartAngle: world.pens[0].angle,
+    lastShotContactT: 0.5,
+    sawHitThisShot: false,
+    callout: null,
+    replayBuffer: new ReplayBuffer(180),
+    lastKoReplay: [],
+    replayAcc: 0,
   };
 }
 
@@ -139,27 +178,102 @@ export function addYaw(m: MatchState, deg: number): void {
   livePen(m).angle += (deg * Math.PI) / 180;
 }
 
+export function undoPlacement(m: MatchState): void {
+  if (!canAct(m)) return;
+  const p = livePen(m);
+  p.pos = copy(m.turnStartPos);
+  p.angle = m.turnStartAngle;
+  separatePensForPlacement(m.world, m.turn);
+}
+
+function showCallout(m: MatchState, text: string, tone: StyleCallout["tone"] = "gold"): void {
+  m.callout = { text, tone, ttl: 1.4 };
+}
+
 export function fire(m: MatchState, cmd: ShotCommand): void {
   if (!canAct(m)) return;
   m.firstTurnBan = !m.practice && m.rules.firstTurnKoBan && m.shotsThisRound === 0;
+  m.replayBuffer.clear();
+  m.replayAcc = 0;
+  m.rollElapsed = 0;
+  m.sawHitThisShot = false;
+  m.lastShotContactT = cmd.contactT;
   applyShot(livePen(m), cmd, m.openingFlick, m.rules);
+  m.replayBuffer.push(m.world, 0);
   m.openingFlick = false;
   m.shotsThisRound += 1;
   m.phase = "rolling";
   m.lastImpact = copy(livePen(m).pos);
 }
 
-export function stepMatch(
+function processEvents(
   m: MatchState,
-  dt: number,
-): { clack: boolean; heavy: boolean; ink: boolean; snap: boolean } {
-  const flags = { clack: false, heavy: false, ink: false, snap: false };
+  events: ReturnType<typeof stepWorld>,
+  flags: StepMatchFlags,
+): boolean {
+  let sawCollision = false;
+  for (const e of events) {
+    if (e.kind === "clack") {
+      sawCollision = true;
+      flags.clack = true;
+      flags.heavy = flags.heavy || e.heavy;
+      m.lastImpact = e.at;
+      if (!m.sawHitThisShot && (m.lastShotContactT <= 0.16 || m.lastShotContactT >= 0.84) && e.heavy) {
+        showCallout(m, "TAIL WHIP!", "gold");
+      }
+      m.sawHitThisShot = true;
+      if (e.heavy && !m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.55);
+    }
+    if (e.kind === "ink") {
+      sawCollision = true;
+      flags.ink = true;
+      m.sawHitThisShot = true;
+      m.lastImpact = e.at;
+      showCallout(m, "INK SPLASH!", "ink");
+      if (!m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.65);
+    }
+    if (e.kind === "snap") {
+      sawCollision = true;
+      flags.snap = true;
+      m.sawHitThisShot = true;
+      m.snapBanner = 1.6;
+      m.lastImpact = e.at;
+      if (!m.reducedMotion) {
+        m.snapFreeze = 0.055;
+        m.hitShake = 1;
+      }
+    }
+    if (e.kind === "teeter") {
+      flags.teeter = true;
+    }
+    if (e.kind === "out" && !sawCollision) {
+      m.lastImpact = e.at;
+    }
+  }
+  return sawCollision;
+}
+
+export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
+  const flags: StepMatchFlags = {
+    clack: false,
+    heavy: false,
+    ink: false,
+    snap: false,
+    teeter: false,
+    nearSave: false,
+  };
+  m.simClock += dt;
   if (m.snapBanner > 0) m.snapBanner = Math.max(0, m.snapBanner - dt);
   if (m.hitShake > 0) m.hitShake = Math.max(0, m.hitShake - dt * 5.2);
+  if (m.callout) {
+    m.callout.ttl -= dt;
+    if (m.callout.ttl <= 0) m.callout = null;
+  }
   if (m.snapFreeze > 0) {
     m.snapFreeze = Math.max(0, m.snapFreeze - dt);
     return flags;
   }
+
   if (m.phase === "cinema" && m.ko) {
     const loser =
       m.ko.loserId === "both"
@@ -170,24 +284,11 @@ export function stepMatch(
     const simDt = dt * m.ko.timeScale;
     if (simDt > 0) {
       const events = stepWorld(m.world, simDt, m.rules);
-      for (const e of events) {
-        if (e.kind === "clack") {
-          flags.clack = true;
-          flags.heavy = flags.heavy || e.heavy;
-          if (e.heavy && !m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.55);
-        }
-        if (e.kind === "ink") {
-          flags.ink = true;
-          if (!m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.65);
-        }
-        if (e.kind === "snap") {
-          flags.snap = true;
-          m.snapBanner = 1.6;
-          if (!m.reducedMotion) {
-            m.snapFreeze = 0.055;
-            m.hitShake = 1;
-          }
-        }
+      processEvents(m, events, flags);
+      m.replayAcc += simDt;
+      if (m.replayAcc >= 1 / 60) {
+        m.replayAcc -= 1 / 60;
+        m.replayBuffer.push(m.world, m.rollElapsed + m.replayAcc);
       }
       if (pairOut(m.world) === "double" && m.ko.kind !== "double") {
         m.ko = promoteToDoubleKo(m.ko);
@@ -196,40 +297,46 @@ export function stepMatch(
     if (m.ko.phase === "done") finishCinema(m);
     return flags;
   }
+
   if (m.phase !== "rolling") return flags;
+
+  m.rollElapsed += dt;
   const events = stepWorld(m.world, dt, m.rules);
-  let sawCollision = false;
-  for (const e of events) {
-    if (e.kind === "clack") {
-      sawCollision = true;
-      flags.clack = true;
-      flags.heavy = flags.heavy || e.heavy;
-      m.lastImpact = e.at;
-      if (e.heavy && !m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.55);
-    }
-    if (e.kind === "ink") {
-      sawCollision = true;
-      flags.ink = true;
-      m.lastImpact = e.at;
-      if (!m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.65);
-    }
-    if (e.kind === "snap") {
-      sawCollision = true;
-      flags.snap = true;
-      m.snapBanner = 1.6;
-      m.lastImpact = e.at;
-      if (!m.reducedMotion) {
-        m.snapFreeze = 0.055;
-        m.hitShake = 1;
-      }
-    }
-    if (e.kind === "out" && !sawCollision) {
-      m.lastImpact = e.at;
+  processEvents(m, events, flags);
+
+  m.replayAcc += dt;
+  if (m.replayAcc >= 1 / 60) {
+    m.replayAcc -= 1 / 60;
+    m.replayBuffer.push(m.world, m.rollElapsed);
+  }
+
+  if (m.rollElapsed >= MAX_ROLL_SEC) {
+    for (const p of m.world.pens) {
+      p.vel = v(0, 0);
+      p.omega = 0;
     }
   }
+
   if (!worldSettled(m.world)) return flags;
+
+  for (const p of m.world.pens) {
+    if (!p.out && p.overhang > 0.25) {
+      p.nearSave = true;
+      flags.nearSave = true;
+      showCallout(m, "BACH GAYA!", "danger");
+    } else {
+      p.nearSave = false;
+    }
+  }
+
   resolveRound(m);
   return flags;
+}
+
+function captureTurnOrigin(m: MatchState): void {
+  const active = m.world.pens[m.turn];
+  m.turnStartPos = copy(active.pos);
+  m.turnStartAngle = active.angle;
 }
 
 function resolveRound(m: MatchState): void {
@@ -242,6 +349,9 @@ function resolveRound(m: MatchState): void {
         p.out = false;
         p.fallZ = 0;
         p.fallVz = 0;
+        p.fallPitch = 0;
+        p.fallPitchRate = 0;
+        p.overhang = 0;
         p.pos = clampToHalf(p.pos, p.id, m.world.desk, 6);
         p.vel = v(0, 0);
         p.omega = 0;
@@ -253,16 +363,23 @@ function resolveRound(m: MatchState): void {
     if (m.practice) {
       m.turn = 0;
       m.phase = "place";
+      captureTurnOrigin(m);
       return;
     }
     m.turn = m.turn === 0 ? 1 : 0;
     m.phase = "place";
+    captureTurnOrigin(m);
     return;
   }
   if (m.practice) {
     if (result === "b") m.practiceOuts += 1;
+    m.lastKoReplay = [...m.replayBuffer.frames()];
     resetRound(m, 0);
     return;
+  }
+  m.lastKoReplay = [...m.replayBuffer.frames()];
+  if (m.shotsThisRound === 1 && result === "b") {
+    showCallout(m, "ONE-SHOT K.O.!", "gold");
   }
   const kind = result === "double" ? "double" : "ko";
   const loserId = result === "double" ? "both" : result === "a" ? 0 : 1;
@@ -280,6 +397,7 @@ function resolveRound(m: MatchState): void {
 }
 
 function finishCinema(m: MatchState): void {
+  m.lastKoReplay = [...m.replayBuffer.frames()];
   const result = pairOut(m.world);
   if (result === "double" || result === "none") {
     resetRound(m, m.opener);
@@ -318,6 +436,8 @@ function resetRound(m: MatchState, opener: 0 | 1): void {
   m.snapBanner = 0;
   m.snapFreeze = 0;
   m.hitShake = 0;
+  m.rollElapsed = 0;
+  captureTurnOrigin(m);
 }
 
 export function trySkipKo(m: MatchState): void {
