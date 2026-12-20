@@ -168,7 +168,7 @@ describe("regression guards", () => {
       expect(box.reducedMotion).toBe(true);
       expect(box.muted).toBe(true);
       saveBox(box);
-      expect(store.has("last-bench-geometry-box-v1")).toBe(true);
+      expect(store.has("last-bench-geometry-box-v2")).toBe(true);
     } finally {
       Object.defineProperty(globalThis, "localStorage", {
         configurable: true,
