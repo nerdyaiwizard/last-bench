@@ -11,8 +11,7 @@
    - Create the app record in App Store Connect and note its numeric **App ID**.
 2. **Codemagic Secrets & Integration**
    - Connect your App Store Connect API key in Codemagic under **Team Settings → Integrations** named `app_store_connect_key` (or update `integrations.app_store_connect` in `codemagic.yaml`).
-   - Add environment variable `APP_STORE_CONNECT_APP_ID` in the Codemagic workflow settings.
-   - Upload or enable automatic iOS App Store signing for the matching Bundle ID.
+   - Upload or enable automatic iOS App Store signing for the matching Bundle ID. (`submit_to_testflight: true` reads the Bundle ID directly from the signed `.ipa`; only add `APP_STORE_CONNECT_APP_ID` in a Codemagic Environment Variable Group if adding a CLI build-number lookup step.)
 3. **Verify PrivacyInfo Linkage in Xcode (First Run)**
    - Ensure `PrivacyInfo.xcprivacy` is listed inside the `App` target's **Copy Bundle Resources** phase before final App Store submission. (Capacitor 7 templates may require checking this once when committing the generated `ios/` directory.)
 4. **Trigger Release Build**

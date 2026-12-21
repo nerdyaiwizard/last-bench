@@ -515,7 +515,7 @@ function renderMasteryPanel(box: SaveV2, penId: string, isCommonGround: boolean)
         isCommonGround
           ? `<p class="hint">Locked to Neutral in Common Ground so duels test pure aim &amp; strategy.</p>`
           : prog.level < 4
-            ? `<p class="hint">Reach Lv.4 (6.0h active play) to unlock Striker &amp; Anchor trade-off tunings.</p>`
+            ? `<p class="hint">Reach Lv.4 (6.0h total mastery) to unlock Striker &amp; Anchor trade-off tunings.</p>`
             : ""
       }
     </section>`;

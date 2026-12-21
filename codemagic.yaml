@@ -58,7 +58,6 @@ workflows:
         BUNDLE_ID: "com.lastbench.penfight"
         XCODE_WORKSPACE: "ios/App/App.xcworkspace"
         XCODE_SCHEME: "App"
-        APP_STORE_CONNECT_APP_ID: "$APP_STORE_CONNECT_APP_ID"
       ios_signing:
         distribution_type: app_store
         bundle_identifier: "com.lastbench.penfight"

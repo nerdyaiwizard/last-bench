@@ -53,6 +53,7 @@ import {
   dailyStreakStatus,
   defaultSave,
   effectiveDailyStreak,
+  formatTrophyChange,
   formatTrophyMilestones,
   levelForPen,
   migrateV1,
@@ -392,6 +393,26 @@ describe("Anti-AFK Active Time, Story Mode, Bench Road & PvP Protocol", () => {
     expect(rolled.colosseumRating).toBe(225);
     expect(rolled.bestColosseumRating).toBe(450);
 
+    // Explicit colosseumRating is preserved on mixed saves instead of resurrecting legacy excess
+    const mixed = migrateV1({
+      version: 2,
+      seasonId: seasonIdForDate(),
+      trophies: 1200,
+      colosseumRating: 50,
+    });
+    expect(mixed.trophies).toBe(COLOSSEUM_THRESHOLD);
+    expect(mixed.colosseumRating).toBe(50);
+
+    // formatTrophyChange handles road, Colosseum, split crossings, and zero-delta shields cleanly
+    expect(formatTrophyChange(960, 0, 990, 0, false, false)).toBe("+30 🏆");
+    expect(formatTrophyChange(260, 0, 260, 0, true, false)).toBe("0 🏆 (Loss Shield <450)");
+    expect(formatTrophyChange(450, 0, 450, 0, false, true)).toBe("0 🏆 (Gate held)");
+    expect(formatTrophyChange(465, 0, 450, 0, false, true)).toBe("-15 🏆 (Gate held)");
+    expect(formatTrophyChange(990, 0, 1000, 14, false, false)).toBe("+10 🏆 · +14 CR");
+    expect(formatTrophyChange(1000, 20, 1000, 44, false, false)).toBe("+24 CR");
+    expect(formatTrophyChange(1000, 20, 1000, 0, false, true)).toBe("-20 CR (Gate held)");
+    expect(formatTrophyChange(1000, 0, 1000, 0, false, true)).toBe("0 CR (Gate held)");
+
     const s = defaultSave(false);
     expect(collectionLevelFor(s.penPlayMs, s.penBonusMs)).toBe(10);
     const r = recordTrophyResult(s, true, "045", "2026-12-20");
@@ -465,8 +486,24 @@ describe("Anti-AFK Active Time, Story Mode, Bench Road & PvP Protocol", () => {
     expect(s.daily.streak).toBe(3);
     expect(s.daily.freezeCharges).toBe(0);
 
-    // Missing another day while freezeCharges=0 drops streak immediately
+    // Missing another day while freezeCharges=0 drops streak immediately & full reset restores fresh grace charge
     expect(effectiveDailyStreak(s, "2026-12-15")).toBe(0);
+    const sMiss1 = migrateV1({
+      version: 2,
+      daily: { lastDate: "2026-12-10", streak: 3, bestStreak: 3, freezeCharges: 0, freezeProgress: 0 },
+    });
+    recordDailyClear(sMiss1, "2026-12-12");
+    expect(sMiss1.daily.streak).toBe(1);
+    expect(sMiss1.daily.freezeCharges).toBe(1);
+
+    // Stale lastDate with streak=0 must not burn a freeze charge on first clear
+    const sZero = migrateV1({
+      version: 2,
+      daily: { lastDate: "2026-12-10", streak: 0, bestStreak: 0, freezeCharges: 1, freezeProgress: 0 },
+    });
+    recordDailyClear(sZero, "2026-12-12");
+    expect(sZero.daily.streak).toBe(1);
+    expect(sZero.daily.freezeCharges).toBe(1);
 
     // 3 consecutive clears recharge the freeze charge
     recordDailyClear(s, "2026-12-14");
@@ -480,6 +517,17 @@ describe("Anti-AFK Active Time, Story Mode, Bench Road & PvP Protocol", () => {
     recordDailyClear(s, "2026-12-19");
     expect(s.daily.streak).toBe(1);
     expect(s.daily.freezeCharges).toBe(1);
+
+    // Story first-clear + m-60 milestone combined credit crosses Lv.1 -> Lv.2
+    const sLv = defaultSave(false);
+    addPenPlayMs(sLv, "045", 20 * 60_000);
+    sLv.trophies = 40;
+    const lvBefore = levelForPen(sLv, "045");
+    expect(lvBefore).toBe(1);
+    const chOutcome = recordStoryMatchOutcome(sLv, "ch1", "045", true, "2026-12-20");
+    expect(chOutcome.storyRes?.newLevel).toBe(1); // Story alone only reached 25m
+    expect(chOutcome.trophyRes?.unlockedMilestones.length).toBe(1); // m-60 adds +5m more
+    expect(levelForPen(sLv, "045")).toBe(2);
 
     // Consecutive lossStreak drives stuck-wall warm-up nudge and resets on win
     recordMatchResult(s, false, "golu");

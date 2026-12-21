@@ -264,7 +264,14 @@ export function migrateV1(raw: unknown): SaveV2 {
   const rawSeason = typeof p.seasonId === "string" && p.seasonId.length > 0 ? p.seasonId.slice(0, 12) : curSeason;
   const rawTrophies = nonNegInt(p.trophies);
   const trophies = permanentRoadTrophies(rawTrophies);
-  const rawColosseum = Math.max(nonNegInt(p.colosseumRating), colosseumRatingFrom(rawTrophies));
+  const hasExplicitColosseum =
+    typeof p.colosseumRating === "number" && Number.isFinite(p.colosseumRating) && p.colosseumRating >= 0;
+  const rawColosseum =
+    hasExplicitColosseum && rawTrophies <= COLOSSEUM_THRESHOLD
+      ? Math.floor(p.colosseumRating as number)
+      : hasExplicitColosseum && (p.colosseumRating as number) > 0
+        ? Math.floor(p.colosseumRating as number)
+        : colosseumRatingFrom(rawTrophies);
   const colosseumRating =
     rawSeason !== curSeason ? softResetColosseumRating(rawColosseum) : rawColosseum;
   const bestTrophies = Math.max(trophies, Math.min(COLOSSEUM_THRESHOLD, nonNegInt(p.bestTrophies)));
@@ -588,15 +595,13 @@ export function recordDailyClear(save: SaveV2, isoDate: string): SaveV2 {
         freezeProgress = 0;
       }
     }
-  } else if (diff === 2 * 86_400_000 && freezeCharges >= 1) {
+  } else if (diff === 2 * 86_400_000 && freezeCharges >= 1 && save.daily.streak > 0) {
     // Forgiving 1-day freeze grace catch-up: consume 1 freeze and keep climbing.
-    save.daily.streak = Math.max(1, save.daily.streak + 1);
+    save.daily.streak += 1;
     freezeCharges -= 1;
     freezeProgress = 0;
-  } else if (diff === 2 * 86_400_000) {
-    save.daily.streak = 1;
-    freezeProgress = 0;
   } else {
+    // Full streak reset (1 missed day without freeze, 2+ missed days, or first clear): restore fresh grace charge.
     save.daily.streak = 1;
     freezeCharges = DAILY_FREEZE_MAX;
     freezeProgress = 0;
@@ -634,6 +639,28 @@ export function awardDailyLuckyBox(save: SaveV2, isoDate: string): boolean {
 export function formatTrophyMilestones(unlockedMilestones: readonly string[]): string {
   if (unlockedMilestones.length === 0) return "";
   return `Milestone${unlockedMilestones.length > 1 ? "s" : ""}: ${unlockedMilestones.join(", ")}`;
+}
+
+/** Format permanent Trophy Road and seasonal Colosseum Rating deltas cleanly without "+0" noise. */
+export function formatTrophyChange(
+  prevTrophies: number,
+  prevColosseumRating: number,
+  nextTrophies: number,
+  nextColosseumRating: number,
+  lossShielded: boolean,
+  gateHeld: boolean,
+): string {
+  const roadDelta = nextTrophies - prevTrophies;
+  const crDelta = nextColosseumRating - prevColosseumRating;
+  const fmt = (n: number, unit: string) => `${n > 0 ? "+" : ""}${n} ${unit}`;
+  const parts: string[] = [];
+  if (roadDelta !== 0) parts.push(fmt(roadDelta, "🏆"));
+  if (crDelta !== 0) parts.push(fmt(crDelta, "CR"));
+  if (parts.length === 0) {
+    parts.push(prevTrophies >= COLOSSEUM_THRESHOLD ? "0 CR" : "0 🏆");
+  }
+  const tag = lossShielded ? " (Loss Shield <450)" : gateHeld ? " (Gate held)" : "";
+  return `${parts.join(" · ")}${tag}`;
 }
 
 export function recordTrophyResult(

@@ -39,7 +39,6 @@ import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
 import { dailyDrillForDate, formatDailyShare, todayIsoDate } from "../modes/daily.ts";
 import {
   collectionLevelFor,
-  COLOSSEUM_THRESHOLD,
   luckyBoxRewardForStars,
   luckyBoxStepUpgrade,
 } from "../modes/benchRoad.ts";
@@ -62,6 +61,7 @@ import {
   archetypeForPen,
   awardDailyLuckyBox,
   claimLuckyBoxReward,
+  formatTrophyChange,
   formatTrophyMilestones,
   levelForPen,
   loadSave,
@@ -116,6 +116,7 @@ export class Game {
   private ctx: CanvasRenderingContext2D;
   private audio = new BenchAudio();
   private box: SaveV2 = loadSave();
+  private sandboxPenId: string | null = null;
   private screen: Screen = "menu";
   private match: MatchState | null = null;
   private creditedMatch: MatchState | null = null;
@@ -209,8 +210,25 @@ export class Game {
     this.hudActions.innerHTML = "";
   }
 
-  private me(isCommonGround = false): Fighter {
-    const id = this.box.equipped;
+  private isOpenRosterMode(mode: Mode = this.mode): boolean {
+    return mode === "practice" || mode === "pass" || mode === "common";
+  }
+
+  private ownedEquippedId(): string {
+    if (this.box.owned.includes(this.box.equipped)) return this.box.equipped;
+    const fallback = this.box.owned[0] ?? "045";
+    this.box.equipped = fallback;
+    saveState(this.box);
+    return fallback;
+  }
+
+  private activePenId(mode: Mode = this.mode): string {
+    if (this.isOpenRosterMode(mode) && this.sandboxPenId) return this.sandboxPenId;
+    return this.ownedEquippedId();
+  }
+
+  private me(isCommonGround = false, penId?: string): Fighter {
+    const id = penId ?? this.activePenId();
     const level = isCommonGround ? COMMON_GROUND_LEVEL : levelForPen(this.box, id);
     const archetype = isCommonGround ? "neutral" : archetypeForPen(this.box, id);
     return {
@@ -1111,6 +1129,7 @@ export class Game {
 
   private menu(): void {
     this.flushActivePlayTime();
+    this.sandboxPenId = null;
     this.screen = "menu";
     this.match = null;
     this.activeDrill = null;
@@ -1165,7 +1184,7 @@ export class Game {
     clearHud(this.hudRoot);
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
-    const penId = this.box.equipped;
+    const penId = this.ownedEquippedId();
     const penName = penById(penId).name;
     let stars: 1 | 2 | 3 | 4 | 5 = 1;
     let tapsLeft = 4;
@@ -1241,12 +1260,13 @@ export class Game {
     this.activeChapter = chapter;
     this.lastOutroLines = undefined;
     const def = BOTS.find((b) => b.id === chapter.botId) ?? BOTS[0]!;
-    if (chapter.rules.noMetal && penById(this.box.equipped).metal) {
-      this.box.equipped = this.box.owned.find((id) => !penById(id).metal) ?? "045";
-      saveState(this.box);
-    }
+    const equipped = this.ownedEquippedId();
+    const storyPenId =
+      chapter.rules.noMetal && penById(equipped).metal
+        ? (this.box.owned.find((id) => !penById(id).metal) ?? "045")
+        : equipped;
     this.match = startMatch(
-      this.me(false),
+      this.me(false, storyPenId),
       botFighter(def),
       chapter.rules,
       this.box.reducedMotion,
@@ -1312,14 +1332,14 @@ export class Game {
   private startGauntlet(): void {
     this.mode = "gauntlet";
     this.gauntletWave = 1;
-    this.gauntletSpec = { ...penById(this.box.equipped) };
+    this.gauntletSpec = { ...penById(this.ownedEquippedId()) };
     this.gauntletRng = createRng(hashSeed(`${todayIsoDate()}:${this.box.wins}:${Date.now()}`));
     this.launchGauntletWave();
   }
 
   private launchGauntletWave(): void {
     const { arenaId, bot, rivalScale } = gauntletWaveSetup(this.gauntletWave, this.gauntletRng);
-    const id = this.box.equipped;
+    const id = this.ownedEquippedId();
     const playerFighter: Fighter = {
       spec: this.gauntletSpec ?? penById(id),
       level: levelForPen(this.box, id),
@@ -1360,16 +1380,18 @@ export class Game {
   private setup(mode: Mode): void {
     this.flushActivePlayTime();
     this.mode = mode;
+    if (!this.isOpenRosterMode(mode)) this.sandboxPenId = null;
     this.screen = "setup";
     this.resetTransient();
     this.hudRoot.innerHTML = "";
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
+    const viewBox = { ...this.box, equipped: this.activePenId(mode) };
     renderSetup(
       this.overlay,
       {
         mode,
-        box: this.box,
+        box: viewBox,
         rules: this.rules,
         botId: this.botId,
         arenaId: this.arenaId,
@@ -1384,8 +1406,13 @@ export class Game {
           const lockUnowned = this.mode === "bot" || this.mode === "ladder";
           if (lockUnowned && !this.box.owned.includes(nextId)) return;
           this.readSetup();
-          this.box.equipped = nextId;
-          saveState(this.box);
+          if (this.box.owned.includes(nextId)) {
+            this.box.equipped = nextId;
+            this.sandboxPenId = null;
+            saveState(this.box);
+          } else {
+            this.sandboxPenId = nextId;
+          }
           this.setup(mode);
         },
         onPickRival: (rivalId) => {
@@ -1397,9 +1424,10 @@ export class Game {
         },
         onFixLegality: () => {
           this.readSetup();
-          const p1Spec = penById(this.box.equipped);
+          const p1Spec = penById(this.activePenId(mode));
           if (this.rules.noMetal && p1Spec.metal) {
             this.box.equipped = this.box.owned.find((id) => !penById(id).metal) ?? "045";
+            this.sandboxPenId = null;
           }
           if (this.mode === "pass" && this.rules.noMetal && penById(this.p2PenId).metal) {
             this.p2PenId = "045";
@@ -1423,16 +1451,17 @@ export class Game {
   }
 
   private readSetup(): void {
+    const activeId = this.activePenId(this.mode);
     const vals = readSetupValues(this.overlay, {
       mode: this.mode,
-      box: this.box,
+      box: { ...this.box, equipped: activeId },
       rules: this.rules,
       botId: this.botId,
       arenaId: this.arenaId,
       p2PenId: this.p2PenId,
     });
-    if (levelForPen(this.box, this.box.equipped) >= 4) {
-      setPenArchetype(this.box, this.box.equipped, vals.archetype);
+    if (levelForPen(this.box, activeId) >= 4) {
+      setPenArchetype(this.box, activeId, vals.archetype);
     }
     this.box.reducedMotion = vals.reducedMotion;
     this.box.prefs = vals.prefs;
@@ -1446,11 +1475,7 @@ export class Game {
   }
 
   private begin(): void {
-    const lockUnowned = this.mode === "bot" || this.mode === "ladder";
-    if (lockUnowned && !this.box.owned.includes(this.box.equipped)) {
-      this.box.equipped = this.box.owned[0]!;
-      saveState(this.box);
-    }
+    if (!this.isOpenRosterMode(this.mode)) this.sandboxPenId = null;
     const isCommon = this.mode === "common";
     const a = this.me(isCommon);
     let b: Fighter;
@@ -1625,19 +1650,23 @@ export class Game {
     this.lastResultNotice = "";
     this.lastOutroLines = undefined;
 
+    const penId = this.match.fighters[0].spec.id;
+    const penName = this.match.fighters[0].spec.name;
+    const lvBeforeAll = levelForPen(this.box, penId);
     const timeRes = !isFoul ? this.flushActivePlayTime() : { creditedMs: 0, prevLevel: 1, newLevel: 1 };
-    const lvUpNote =
-      timeRes.creditedMs > 0 && timeRes.newLevel > timeRes.prevLevel
-        ? ` · ${this.match.fighters[0].spec.name} leveled up to Lv.${timeRes.newLevel}!`
-        : timeRes.creditedMs > 0
-          ? ` · +${formatPlayTime(timeRes.creditedMs)} active`
-          : "";
+    const formatProgressNote = (): string => {
+      const lvAfterAll = levelForPen(this.box, penId);
+      if (lvAfterAll > lvBeforeAll) return ` · ${penName} leveled up to Lv.${lvAfterAll}!`;
+      return timeRes.creditedMs > 0 ? ` · +${formatPlayTime(timeRes.creditedMs)} active` : "";
+    };
 
     if (!isFoul && this.mode === "story" && this.activeChapter) {
+      const prevTrophies = this.box.trophies;
+      const prevCr = this.box.colosseumRating ?? 0;
       const outcome = recordStoryMatchOutcome(
         this.box,
         this.activeChapter.id,
-        this.match.fighters[0].spec.id,
+        penId,
         youWon,
         todayIsoDate(),
       );
@@ -1647,7 +1676,18 @@ export class Game {
         recordMatchResult(this.box, true, this.activeChapter.botId);
         this.lastOutroLines = this.activeChapter.outro;
         const parts: string[] = [];
-        if (tr && tr.delta !== 0) parts.push(`${tr.delta > 0 ? "+" : ""}${tr.delta} 🏆`);
+        if (tr && (this.box.trophies !== prevTrophies || (this.box.colosseumRating ?? 0) !== prevCr || tr.lossShielded || tr.gateHeld)) {
+          parts.push(
+            formatTrophyChange(
+              prevTrophies,
+              prevCr,
+              this.box.trophies,
+              this.box.colosseumRating ?? 0,
+              tr.lossShielded,
+              tr.gateHeld,
+            ),
+          );
+        }
         if (res.firstClear) {
           parts.push(`Unlocked: ${this.activeChapter.rewardLabel}`);
           parts.push(`+5m bonus credit`);
@@ -1659,9 +1699,9 @@ export class Game {
         if (msNote) parts.push(msNote);
         if (tr?.boxAwarded) parts.push(`+1 Lucky Pencil Box!`);
         if (timeRes.creditedMs > 0) parts.push(`+${formatPlayTime(timeRes.creditedMs)} active`);
-        const lvBefore = timeRes.creditedMs > 0 ? timeRes.prevLevel : res.prevLevel;
-        if (res.newLevel > lvBefore) {
-          parts.push(`LEVEL UP → Lv.${res.newLevel}!`);
+        const lvAfterAll = levelForPen(this.box, penId);
+        if (lvAfterAll > lvBeforeAll) {
+          parts.push(`LEVEL UP → Lv.${lvAfterAll}!`);
         }
         if (res.grantedLegend) {
           parts.push("★ Bench Legend crest earned!");
@@ -1670,6 +1710,7 @@ export class Game {
       } else {
         recordMatchResult(this.box, false, this.activeChapter.botId);
         const nudge = (this.box.lossStreak ?? 0) >= 2 ? ` · ${STUCK_WALL_NUDGE}` : "";
+        const lvUpNote = formatProgressNote();
         this.lastResultNotice = outcome.wasReplay
           ? `Chapter replay lost · no trophies changed${lvUpNote}${nudge}`
           : `Try ${this.activeChapter.label} again · no trophies lost in Story${lvUpNote}${nudge}`;
@@ -1688,7 +1729,7 @@ export class Game {
           this.gauntletWave,
           perks,
           (perk) => {
-            const base = this.gauntletSpec ?? penById(this.box.equipped);
+            const base = this.gauntletSpec ?? penById(this.ownedEquippedId());
             this.gauntletSpec = perk.apply(base);
             this.gauntletWave += 1;
             this.launchGauntletWave();
@@ -1701,7 +1742,7 @@ export class Game {
       const wasSparkleOwned = this.box.owned.includes("sparkle");
       recordGauntletWave(this.box, cleared);
       const unlockedSparkle = !wasSparkleOwned && this.box.owned.includes("sparkle");
-      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${unlockedSparkle ? " · Sparkle Neon unlocked!" : ""}${lvUpNote}`;
+      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${unlockedSparkle ? " · Sparkle Neon unlocked!" : ""}${formatProgressNote()}`;
       this.showResultOverlay();
       return;
     }
@@ -1736,32 +1777,39 @@ export class Game {
       recordMatchResult(this.box, youWon, this.mode === "bot" ? this.match.fighters[1].botId : undefined);
       if (this.mode === "common") {
         const gotBox = youWon ? awardDailyLuckyBox(this.box, todayIsoDate()) : false;
-        this.lastResultNotice = `Common Ground (Lv.3 Equal Cap)${gotBox ? " · +1 Lucky Pencil Box!" : ""}${lvUpNote}`;
+        this.lastResultNotice = `Common Ground (Lv.3 Equal Cap)${gotBox ? " · +1 Lucky Pencil Box!" : ""}${formatProgressNote()}`;
       } else {
-        const wasInColosseum = this.box.trophies >= COLOSSEUM_THRESHOLD;
-        const tr = recordTrophyResult(this.box, youWon, this.match.fighters[0].spec.id, todayIsoDate());
-        const unit = wasInColosseum ? "CR" : "🏆";
-        const shieldTag = tr.lossShielded ? " (Loss Shield <450)" : tr.gateHeld ? " (Gate held)" : "";
+        const prevTrophies = this.box.trophies;
+        const prevCr = this.box.colosseumRating ?? 0;
+        const stolenAlreadyOwned = this.match.stolen ? this.box.owned.includes(this.match.stolen.id) : false;
+        const tr = recordTrophyResult(this.box, youWon, penId, todayIsoDate());
+        const deltaNote = formatTrophyChange(
+          prevTrophies,
+          prevCr,
+          this.box.trophies,
+          this.box.colosseumRating ?? 0,
+          tr.lossShielded,
+          tr.gateHeld,
+        );
         const msStr = formatTrophyMilestones(tr.unlockedMilestones);
-        const trophyNote = `${tr.delta >= 0 ? "+" : ""}${tr.delta} ${unit}${shieldTag}${tr.newArenaName ? ` · Arena: ${tr.newArenaName}!` : ""}${msStr ? ` · ${msStr}` : ""}${tr.boxAwarded ? " · +1 Lucky Box!" : ""}`;
+        const trophyNote = `${deltaNote}${tr.newArenaName ? ` · Arena: ${tr.newArenaName}!` : ""}${msStr ? ` · ${msStr}` : ""}${tr.boxAwarded ? " · +1 Lucky Box!" : ""}`;
         const nudge = !youWon && (this.box.lossStreak ?? 0) >= 2 ? ` · ${STUCK_WALL_NUDGE}` : "";
         if (this.match.stolen) {
           if (youWon) {
-            const alreadyOwned = this.box.owned.includes(this.match.stolen.id);
-            this.lastResultNotice = `${resolveBotRewardNotice(this.match.stolen, alreadyOwned)} · ${trophyNote}${lvUpNote}`;
-            if (alreadyOwned) addPenBonusMs(this.box, this.match.fighters[0].spec.id, TROPHY_DUPLICATE_CREDIT_MS);
+            if (stolenAlreadyOwned) addPenBonusMs(this.box, penId, TROPHY_DUPLICATE_CREDIT_MS);
             else winPen(this.box, this.match.stolen.id);
+            this.lastResultNotice = `${resolveBotRewardNotice(this.match.stolen, stolenAlreadyOwned)} · ${trophyNote}${formatProgressNote()}`;
           } else {
             const canLose = this.box.owned.length > 1;
-            losePen(this.box, this.match.fighters[0].spec.id);
+            losePen(this.box, penId);
             this.lastResultNotice =
               (canLose
-                ? `${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.`
-                : `${this.match.fighters[0].spec.name} spared (last pen in geometry box).`) +
-              ` · ${trophyNote}${lvUpNote}${nudge}`;
+                ? `${penName} lost to ${this.match.fighters[1].name}.`
+                : `${penName} spared (last pen in geometry box).`) +
+              ` · ${trophyNote}${formatProgressNote()}${nudge}`;
           }
         } else {
-          this.lastResultNotice = `${trophyNote}${lvUpNote}${nudge}`;
+          this.lastResultNotice = `${trophyNote}${formatProgressNote()}${nudge}`;
         }
       }
     } else if (this.match.stolen && this.mode === "pass") {

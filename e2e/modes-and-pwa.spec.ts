@@ -159,4 +159,59 @@ test.describe("v3 modes (Story, Bench Road, Lucky Box), drills, share hashes, an
     await context.setOffline(false);
     tracker.assertClean();
   });
+
+  test("Daily 1-day freeze grace badge, Colosseum CR separation, and honest mastery label render cleanly", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.addInitScript(() => {
+      const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+      localStorage.setItem(
+        "last-bench-geometry-box-v2",
+        JSON.stringify({
+          version: 2,
+          owned: ["stick10", "hex", "045"],
+          equipped: "045",
+          trophies: 1000,
+          colosseumRating: 120,
+          daily: { lastDate: twoDaysAgo, streak: 3, bestStreak: 3, freezeCharges: 1, freezeProgress: 0 },
+        }),
+      );
+    });
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: /Daily Drill/i })).toContainText("Grace · 3d ❄");
+    await expect(page.locator(".road-strip")).toContainText("1000 🏆");
+    await expect(page.locator(".road-strip")).toContainText("+120 CR");
+
+    await page.getByRole("button", { name: "Bench Road & Milestones" }).click();
+    await expect(page.getByText(/Loss Shield protects all players below 450/i)).toBeVisible();
+    await expect(page.getByText(/soft-resets to 50%/i)).toBeVisible();
+    await page.getByRole("button", { name: "← corridor" }).click();
+
+    await page.getByRole("button", { name: /Chalkboard Drills/i }).click();
+    await expect(page.getByRole("button", { name: /Play Today's Daily Drill \(3d ❄ grace\)/i })).toBeVisible();
+    await page.getByRole("button", { name: "← corridor" }).click();
+
+    await page.getByRole("button", { name: "Vs last bench" }).click();
+    await expect(page.getByText(/6\.0h total mastery/i)).toBeVisible();
+    tracker.assertClean();
+  });
+
+  test("unowned pen picked in Common Ground does not leak into Vs last bench or localStorage.equipped", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Practice Common Ground vs Bot" }).click();
+    await page.getByRole("button", { name: /Hero Fountain/i }).click();
+    await expect(page.locator(".mastery-box")).toContainText("Hero Fountain");
+    await page.getByRole("button", { name: "← corridor" }).click();
+
+    const storedEquipped = await page.evaluate(() => {
+      const raw = localStorage.getItem("last-bench-geometry-box-v2");
+      return raw ? (JSON.parse(raw) as { equipped?: string }).equipped : null;
+    });
+    expect(storedEquipped).toBe("045");
+
+    await page.getByRole("button", { name: "Vs last bench" }).click();
+    await expect(page.getByRole("button", { name: /Hero Fountain/i })).toBeDisabled();
+    await expect(page.locator(".mastery-box")).toContainText("045 Classic");
+    tracker.assertClean();
+  });
 });
