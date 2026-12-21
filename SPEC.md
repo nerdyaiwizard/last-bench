@@ -3,7 +3,7 @@
 2000s Indian school pen fight built as a lightweight TypeScript + Vite canvas app/PWA with Capacitor iOS App Store packaging.
 
 ## Core Rules & Physics
-- **Desks (5 Arenas)**: Classic Teak, Exam Desk (`15cm` steel scale + rubber eraser), Science Lab (granite + chalk dust), Library Bench (felt runner), Monsoon Window (rain-slick edges).
+- **Desks (5 Arenas)**: Classic Teak, Exam Desk (`15cm` steel scale), Science Lab (granite + chalk dust), Library Bench (felt runner), Monsoon Window (rain-slick edges).
 - **Out condition**: Centre-of-mass past any lip (`centreOut: true`, default), or entire pen off the wood (`centreOut: false`, Liang–Barsky segment-vs-AABB).
 - **Precision aiming**: Default `0.25°`, `Shift` ultra-fine `0.10°`, `Ctrl` coarse `1.50°`.
 - **Opening flick cap**: Optional 42% cap on the first flick of each round.

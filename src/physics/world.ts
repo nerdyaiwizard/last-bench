@@ -377,7 +377,7 @@ function manifold(a: PenBody, b: PenBody): ContactManifold | null {
 
 const SLOP = 0.02;
 const BAUMGARTE = 0.9;
-const FRICTION = 0.35;
+const FRICTION = 0.26;
 const SOLVER_ITERS = 6;
 
 function resolveOverlap(a: PenBody, b: PenBody, hit: { n: Vec2; overlap: number }): void {
@@ -438,7 +438,7 @@ function resolveImpulse(
 
   let j = 0;
   if (vn < 0 && denomN > 1e-12) {
-    let e = Math.min(a.spec.restitution, b.spec.restitution);
+    let e = Math.sqrt(a.spec.restitution * b.spec.restitution);
     if (sweetRank > 0) {
       e = Math.min(0.92, e * (1 + SWEET_SPOT_BOOST[sweetRank]));
     }
@@ -598,6 +598,11 @@ function slide(p: PenBody, dt: number, desk: Desk, frictionScale = 1): void {
   }
 
   let effScale = frictionScale;
+  const spd = len(p.vel);
+  // Real dry wood-grain static transition: crisp final bite at low sliding speed.
+  if (spd < 16) {
+    effScale *= 1 + 0.5 * (1 - spd / 16);
+  }
   // Stick 10: Skip-Skid cuts drag cleanly during early low-mass glide window.
   if (p.skipTimer > 0 && p.abilityRank > 0) {
     effScale *= SKIP_FRICTION_MULT[p.abilityRank];
@@ -606,10 +611,19 @@ function slide(p: PenBody, dt: number, desk: Desk, frictionScale = 1): void {
   // Gripper: Stiction Plant spikes static brake grip near desk lip at low slip speed.
   if (p.spec.id === "gripper" && p.abilityRank > 0) {
     const edgeDist = Math.min(p.pos.x, desk.w - p.pos.x, p.pos.y, desk.d - p.pos.y);
-    if (edgeDist <= 8 && len(p.vel) < 38) {
+    if (edgeDist <= 8 && spd < 38) {
       effScale *= STICTION_MULT[p.abilityRank];
       p.abilityPulse = Math.max(p.abilityPulse, 0.2);
     }
+  }
+
+  // Real edge fulcrum gravity pull when a large portion of the barrel overhangs thin air.
+  const endPts = endpoints(p);
+  const ov = computeOverhang(endPts.nib, endPts.clip, p.pos, desk);
+  if (ov.ratio > 0.44 && dot(p.vel, ov.edgeNormal) >= -8) {
+    let lipPull = G * 0.08 * (ov.ratio - 0.44);
+    if (p.spec.id === "gripper" && p.abilityRank > 0) lipPull *= 0.35;
+    p.vel = add(p.vel, scale(ov.edgeNormal, lipPull * dt));
   }
 
   p.pos = add(p.pos, scale(p.vel, dt));

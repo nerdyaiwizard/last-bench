@@ -97,8 +97,8 @@ export const DRILLS: DrillDef[] = [
   makeDrill({
     id: "d5-eraser-lane",
     num: 5,
-    title: "Eraser Lane",
-    hint: "Slip past the rubber eraser with controlled power to KO Gripper safely.",
+    title: "Scale Bank Slot",
+    hint: "Thread cleanly beneath the 15cm Steel Scale to KO Gripper safely.",
     arenaId: "exam",
     p1Pen: "trimax",
     p2Pen: "gripper",

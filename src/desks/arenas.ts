@@ -63,7 +63,7 @@ export const ARENAS: DeskArena[] = [
   {
     id: "exam",
     name: "Exam Desk",
-    blurb: "15cm Steel Scale bank wall + rubber eraser bumper.",
+    blurb: "15cm Steel Scale bank wall across mid-desk.",
     w: TEAK.w,
     d: TEAK.d,
     baseFriction: 1,
@@ -76,7 +76,6 @@ export const ARENAS: DeskArena[] = [
     },
     obstacles: [
       { kind: "scale", id: "scale-mid", label: "15cm Scale", x: 48.5, y: 8, w: 3, h: 14, restitution: 0.85 },
-      { kind: "eraser", id: "eraser-low", label: "Eraser", x: 47, y: 34, w: 6, h: 4.2, restitution: 0.72 },
     ],
     zones: [],
   },
@@ -134,9 +133,7 @@ export const ARENAS: DeskArena[] = [
       border: "#351d09",
       grain: "rgba(40,15,3,0.18)",
     },
-    obstacles: [
-      { kind: "eraser", id: "monsoon-stop", label: "Eraser", x: 47.5, y: 23.5, w: 5, h: 5, restitution: 0.7 },
-    ],
+    obstacles: [],
     zones: [
       { kind: "slick", id: "rain-top", label: "Mist", x: 20, y: 1.5, w: 60, h: 9.5, mult: 0.62 },
       { kind: "slick", id: "rain-bot", label: "Mist", x: 20, y: 41, w: 60, h: 9.5, mult: 0.62 },

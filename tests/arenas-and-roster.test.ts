@@ -21,9 +21,11 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
     expect(penById("hero").comOffset).toBeLessThan(0);
   });
 
-  it("defines 5 distinct schoolyard arenas with obstacles and friction zones", () => {
+  it("defines 5 distinct schoolyard arenas with obstacles and friction zones (zero rubber eraser barriers)", () => {
     expect(ARENAS.length).toBe(5);
-    expect(arenaById("exam").obstacles.length).toBeGreaterThanOrEqual(2);
+    const examObs = arenaById("exam").obstacles;
+    expect(examObs.some((o) => o.kind === "scale")).toBe(true);
+    expect(ARENAS.every((a) => a.obstacles.every((o) => o.kind !== "eraser"))).toBe(true);
     expect(arenaById("lab").zones.some((z) => z.mult < 1)).toBe(true);
     expect(arenaById("library").zones.some((z) => z.mult > 1.5)).toBe(true);
     expect(arenaById("monsoon").zones.length).toBeGreaterThanOrEqual(1);
