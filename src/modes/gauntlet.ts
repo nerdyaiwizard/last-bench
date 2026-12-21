@@ -1,75 +1,76 @@
 import { BOTS, type BotDef } from "../bots/bots.ts";
 import { ARENAS, type ArenaId } from "../desks/arenas.ts";
-import type { Mods, PenSpec } from "../pens/roster.ts";
+import type { PenSpec } from "../pens/roster.ts";
 
 export type GauntletPerkId =
-  | "tape_up"
-  | "wax_polish"
-  | "lead_clip"
-  | "rubber_grip"
-  | "double_cap"
-  | "extra_refill";
+  | "wax_finish"
+  | "tungsten_core"
+  | "spring_bumper"
+  | "graphite_coat"
+  | "sharp_edge"
+  | "low_profile";
 
 export interface GauntletPerk {
   id: GauntletPerkId;
   name: string;
   desc: string;
-  apply: (spec: PenSpec, mods: Mods) => { spec: PenSpec; mods: Mods };
+  apply: (spec: PenSpec) => PenSpec;
 }
 
 export const GAUNTLET_PERKS: GauntletPerk[] = [
   {
-    id: "tape_up",
-    name: "+1 Tape Layer",
-    desc: "+1.35g mass & grip for heavier shoves",
-    apply: (spec, mods) => ({
-      spec: { ...spec },
-      mods: { ...mods, tape: Math.min(3, mods.tape + 1) as 0 | 1 | 2 | 3 },
+    id: "wax_finish",
+    name: "Wax Finish",
+    desc: "-10% desk friction for longer clean glides",
+    apply: (spec) => ({
+      ...spec,
+      friction: Math.max(0.08, spec.friction * 0.9),
     }),
   },
   {
-    id: "wax_polish",
-    name: "Wax Polish",
-    desc: "-20% desk friction for long-range snipes",
-    apply: (spec, mods) => ({
-      spec: { ...spec, friction: Math.max(0.08, spec.friction * 0.8), maxSpeed: spec.maxSpeed + 12 },
-      mods: { ...mods },
+    id: "tungsten_core",
+    name: "Tungsten Core",
+    desc: "+8% mass for stronger knockback momentum",
+    apply: (spec) => ({
+      ...spec,
+      mass: spec.mass * 1.08,
     }),
   },
   {
-    id: "lead_clip",
-    name: "Lead Clip",
-    desc: "+15% pen mass with zero speed penalty",
-    apply: (spec, mods) => ({
-      spec: { ...spec, mass: spec.mass * 1.15 },
-      mods: { ...mods },
+    id: "spring_bumper",
+    name: "Spring Bumper",
+    desc: "+10% bounce restitution on hard collisions",
+    apply: (spec) => ({
+      ...spec,
+      restitution: Math.min(0.62, spec.restitution * 1.1),
     }),
   },
   {
-    id: "rubber_grip",
-    name: "Rubber Band Armor",
-    desc: "Adds rubber band grip & roll stability",
-    apply: (spec, mods) => ({
-      spec: { ...spec, rollGrip: spec.rollGrip * 1.15 },
-      mods: { ...mods, rubber: true },
+    id: "graphite_coat",
+    name: "Graphite Coat",
+    desc: "+10% lateral roll grip for lip control",
+    apply: (spec) => ({
+      ...spec,
+      rollGrip: spec.rollGrip * 1.1,
     }),
   },
   {
-    id: "double_cap",
-    name: "Double Cap",
-    desc: "+1.5g weight & wider striking reach",
-    apply: (spec, mods) => ({
-      spec: { ...spec },
-      mods: { ...mods, doubleCap: true },
+    id: "sharp_edge",
+    name: "Sharp Edge",
+    desc: "+8% barrel length for extra whip lever arm",
+    apply: (spec) => ({
+      ...spec,
+      length: Math.min(19.5, spec.length * 1.08),
     }),
   },
   {
-    id: "extra_refill",
-    name: "Extra Refill",
-    desc: "Legal internal ballast (+0.9g)",
-    apply: (spec, mods) => ({
-      spec: { ...spec },
-      mods: { ...mods, extraRefill: true },
+    id: "low_profile",
+    name: "Low Profile",
+    desc: "-8% drag & +4% launch speed",
+    apply: (spec) => ({
+      ...spec,
+      friction: Math.max(0.08, spec.friction * 0.92),
+      maxSpeed: spec.maxSpeed * 1.04,
     }),
   },
 ];
@@ -90,15 +91,8 @@ export function gauntletWaveSetup(
   return { arenaId: arena.id, bot, rivalScale };
 }
 
-export function draftPerks(rng: () => number, currentMods?: Mods): GauntletPerk[] {
-  const pool = GAUNTLET_PERKS.filter((perk) => {
-    if (!currentMods) return true;
-    if (perk.id === "tape_up" && currentMods.tape >= 3) return false;
-    if (perk.id === "double_cap" && currentMods.doubleCap) return false;
-    if (perk.id === "rubber_grip" && currentMods.rubber) return false;
-    if (perk.id === "extra_refill" && currentMods.extraRefill) return false;
-    return true;
-  });
+export function draftPerks(rng: () => number): GauntletPerk[] {
+  const pool = [...GAUNTLET_PERKS];
   const picked: GauntletPerk[] = [];
   while (picked.length < 3 && pool.length > 0) {
     const idx = Math.floor(rng() * pool.length);

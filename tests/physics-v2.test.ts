@@ -1,17 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
-import { EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById } from "../src/pens/roster.ts";
 import { capsuleManifold } from "../src/physics/capsule.ts";
 import { computeOverhang, TEAK } from "../src/physics/edge.ts";
 import { simulatePreview } from "../src/physics/preview.ts";
 import { ReplayBuffer } from "../src/physics/replay.ts";
 import { v } from "../src/physics/vec2.ts";
-import {
-  applyShot,
-  endpoints,
-  makeWorld,
-  stepWorld,
-} from "../src/physics/world.ts";
+import { applyShot, endpoints, makeWorld, stepWorld } from "../src/physics/world.ts";
 
 function kineticEnergy(p: ReturnType<typeof makeWorld>["pens"][0]): number {
   const I = (p.spec.mass * p.spec.length * p.spec.length) / 12 + p.spec.mass * p.spec.comOffset * p.spec.comOffset;
@@ -21,7 +16,7 @@ function kineticEnergy(p: ReturnType<typeof makeWorld>["pens"][0]): number {
 
 describe("Phase 1 physics upgrades", () => {
   it("conserves energy across center and tip shots (no free kinetic energy on tip flicks)", () => {
-    const wCenter = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const wCenter = makeWorld(penById("045"), penById("stick10"));
     applyShot(
       wCenter.pens[0],
       { place: { x: 22, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 90, power: 0.8 },
@@ -30,7 +25,7 @@ describe("Phase 1 physics upgrades", () => {
     );
     const eCenter = kineticEnergy(wCenter.pens[0]);
 
-    const wTip = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const wTip = makeWorld(penById("045"), penById("stick10"));
     applyShot(
       wTip.pens[0],
       { place: { x: 22, y: 26 }, yawDeg: 0, contactT: 0.08, aimDeg: 90, power: 0.8 },
@@ -47,9 +42,9 @@ describe("Phase 1 physics upgrades", () => {
   });
 
   it("anisotropic friction brakes Hex Pencil sideways faster than round Stick 10", () => {
-    const w = makeWorld(penById("hex"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("hex"), penById("stick10"));
     w.pens[0].angle = 0;
-    w.pens[0].vel = v(0, 60); // pure lateral velocity
+    w.pens[0].vel = v(0, 60);
     w.pens[1].angle = 0;
     w.pens[1].vel = v(0, 60);
     for (let i = 0; i < 30; i++) stepWorld(w, 1 / 120, DEFAULT_RULES);
@@ -63,7 +58,7 @@ describe("Phase 1 physics upgrades", () => {
   });
 
   it("computeOverhang detects lip overhang before COM crosses the desk edge", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     w.pens[1].pos = v(TEAK.w - 2.0, 26);
     w.pens[1].angle = Math.PI;
     const { nib, clip } = endpoints(w.pens[1]);
@@ -75,7 +70,7 @@ describe("Phase 1 physics upgrades", () => {
   });
 
   it("caps ink stains at 48 entries", () => {
-    const w = makeWorld(penById("gel"), penById("metal"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("gel"), penById("metal"));
     for (let i = 0; i < 65; i++) {
       w.pens[0].pos = v(40, 26);
       w.pens[0].vel = v(180, 0);
@@ -89,7 +84,7 @@ describe("Phase 1 physics upgrades", () => {
 
 describe("honest ghost preview & replay ring buffer", () => {
   it("simulatePreview predicts real stepWorld impact without mutating live world", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     const snapPos0 = { ...w.pens[0].pos };
     const snapPos1 = { ...w.pens[1].pos };
     const cmd = { place: { x: 40, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 0.85 };
@@ -101,14 +96,13 @@ describe("honest ghost preview & replay ring buffer", () => {
     expect(preview.attackerPath.length).toBeGreaterThan(2);
     expect(preview.opponentPath.length).toBeGreaterThan(1);
 
-    // Run real world and confirm target actually moves along predicted direction
     applyShot(w.pens[0], cmd, false, DEFAULT_RULES);
     for (let i = 0; i < 90; i++) stepWorld(w, 1 / 120, DEFAULT_RULES);
     expect(w.pens[1].pos.x).toBeGreaterThan(79);
   });
 
   it("ReplayBuffer keeps at most capacity frames in chronological order", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     const buf = new ReplayBuffer(10);
     for (let i = 0; i < 15; i++) {
       w.pens[0].pos.x = 20 + i;

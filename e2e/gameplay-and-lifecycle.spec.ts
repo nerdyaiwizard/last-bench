@@ -46,7 +46,7 @@ test.describe("Gameplay loops and lifecycle stability", () => {
 
     await expect
       .poll(async () => getHudText(page), { timeout: 6000 })
-      .toContain("P2 ◂");
+      .toMatch(/P2 \(L\d+\) ◂/);
     tracker.assertClean();
   });
 
@@ -65,7 +65,7 @@ test.describe("Gameplay loops and lifecycle stability", () => {
       .poll(
         async () => {
           const hud = await getHudText(page);
-          return hud.includes("Golu ◂") || hud.includes("ROLLING");
+          return /Golu \(L\d+\) ◂/.test(hud) || hud.includes("ROLLING");
         },
         { timeout: 6000 },
       )

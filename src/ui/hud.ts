@@ -93,22 +93,25 @@ export function renderHud(
   const aimDeg = aim ? aim.aimDeg : yaw;
   const p0Active = m.turn === 0 && (m.phase === "place" || m.phase === "aim");
   const p1Active = m.turn === 1 && (m.phase === "place" || m.phase === "aim");
+  const cgTag = m.commonGround ? " · CG Lv.3" : "";
   const modeMeta = m.practice
     ? `PRACTICE · ${m.practiceOuts} out${m.practiceOuts === 1 ? "" : "s"}`
     : m.rules.periodSix && (m.phase === "place" || m.phase === "aim")
-      ? `BO${m.rules.bestOf} · Sir ${m.turnTimer.toFixed(1)}s`
-      : `BO${m.rules.bestOf}`;
+      ? `BO${m.rules.bestOf}${cgTag} · Sir ${m.turnTimer.toFixed(1)}s`
+      : `BO${m.rules.bestOf}${cgTag}`;
 
+  const p0Tag = !m.fighters[0].human && m.fighters[0].botId ? "[Bot] " : "";
+  const p1Tag = !m.fighters[1].human && m.fighters[1].botId ? "[Bot] " : "";
   n.p0.className = p0Active ? "active" : "idle";
-  setText(n.p0, `${p0Active ? "▸ " : ""}${m.fighters[0].name}  ${m.scores[0]}`);
+  setText(n.p0, `${p0Active ? "▸ " : ""}${p0Tag}${m.fighters[0].name} (L${m.world.pens[0].level})  ${m.scores[0]}`);
   n.p1.className = p1Active ? "active" : "idle";
-  setText(n.p1, `${m.scores[1]}  ${m.fighters[1].name}${p1Active ? " ◂" : ""}`);
+  setText(n.p1, `${m.scores[1]}  ${p1Tag}${m.fighters[1].name} (L${m.world.pens[1].level})${p1Active ? " ◂" : ""}`);
   setText(n.meta, modeMeta);
 
   const phaseText = vm.replaying
     ? "REPLAY · kill-cam playback"
     : vm.botThinking
-      ? `${m.fighters[m.turn].name.toUpperCase()} · lining up shot...`
+      ? `${m.fighters[m.turn].name.toUpperCase()} [BOT] · lining up shot...`
       : m.phase === "place"
         ? "PLACE · drag pen to move · pull anywhere to flick"
         : m.phase === "aim"

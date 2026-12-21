@@ -16,7 +16,7 @@ import {
   trySkipKo,
 } from "../src/match/match.ts";
 import { DEFAULT_RULES, matchOver, neededWins } from "../src/match/rules.ts";
-import { EMPTY_MODS, penById, ROSTER } from "../src/pens/roster.ts";
+import { penById, ROSTER } from "../src/pens/roster.ts";
 import { TEAK } from "../src/physics/edge.ts";
 import { v } from "../src/physics/vec2.ts";
 import {
@@ -26,10 +26,10 @@ import {
   overlapDepth,
   stepWorld,
 } from "../src/physics/world.ts";
-import { loadBox, losePen, modsFor, saveBox, winPen } from "../src/storage/box.ts";
+import { loadBox, losePen, saveBox, winPen } from "../src/storage/box.ts";
 
-const p1 = { spec: penById("045"), mods: EMPTY_MODS, name: "P1", human: true };
-const p2 = { spec: penById("stick10"), mods: EMPTY_MODS, name: "P2", human: true };
+const p1 = { spec: penById("045"), level: 3 as const, archetype: "neutral" as const, name: "P1", human: true };
+const p2 = { spec: penById("stick10"), level: 3 as const, archetype: "neutral" as const, name: "P2", human: true };
 
 function drainTicks(m: ReturnType<typeof startMatch>, max = 1600): void {
   for (let i = 0; i < max; i++) {
@@ -50,7 +50,6 @@ describe("full match flows", () => {
     expect(neededWins(3)).toBe(2);
     expect(matchOver(1, 1, 3)).toBeNull();
 
-    // Round 1: P1 knocks Pinky off
     m.world.pens[1].pos = v(96, 26);
     fire(m, { place: { x: 76, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 0.65 });
     drainTicks(m);
@@ -58,7 +57,6 @@ describe("full match flows", () => {
     expect(m.opener).toBe(1);
     expect(m.turn).toBe(1);
 
-    // Round 2: P2 (Pinky) knocks herself off? No, P1 knocks Pinky off after turn passes
     fire(m, { place: { x: 78, y: 26 }, yawDeg: 90, contactT: 0.5, aimDeg: 90, power: 0.12 });
     drainTicks(m);
     expect(m.turn).toBe(0);
@@ -89,7 +87,6 @@ describe("full match flows", () => {
     m.phase = "cinema";
     m.ko = startKo({ kind: "ko", loserId: 1, impact: v(98.5, 26), reducedMotion: false });
 
-    // Advance past hitstop into slowmo (timeScale = 0.2) so P1 slides over the lip too
     for (let i = 0; i < 160; i++) {
       if (m.ko?.kind === "double") break;
       stepMatch(m, 1 / 120);
@@ -113,7 +110,6 @@ describe("full match flows", () => {
     expect(m.phase).toBe("cinema");
     expect(m.ko?.phase).toBe("hitstop");
 
-    // Step forward until lettering begins (skippable === true)
     for (let i = 0; i < 300; i++) {
       if (m.ko?.skippable) break;
       stepMatch(m, 1 / 120);
@@ -133,11 +129,9 @@ describe("full match flows", () => {
 
   it("honours centreOut: false (hanging over lip is safe, diagonal off-corner is out)", () => {
     const rules = { ...DEFAULT_RULES, centreOut: false };
-    const w = makeWorld(penById("045"), penById("045"), EMPTY_MODS, EMPTY_MODS);
-    // COM outside x=0, nib still inside desk => NOT out when centreOut is false
+    const w = makeWorld(penById("045"), penById("045"));
     w.pens[0].pos = v(-1.5, 26);
     w.pens[0].angle = Math.PI;
-    // Diagonal pen completely missing corner (0,0)
     w.pens[1].pos = v(-6, -6);
     w.pens[1].angle = Math.PI / 4;
     stepWorld(w, 1 / 120, rules);
@@ -146,7 +140,7 @@ describe("full match flows", () => {
   });
 
   it("openingCap restricts first flick only and allows full power on shot 2", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     applyShot(
       w.pens[0],
       { place: { x: 22, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 1 },
@@ -166,7 +160,7 @@ describe("full match flows", () => {
   });
 
   it("enforces noMetal inspection foul with clear reason", () => {
-    const metal = { spec: penById("metal"), mods: EMPTY_MODS, name: "You", human: true };
+    const metal = { spec: penById("metal"), level: 3 as const, archetype: "neutral" as const, name: "You", human: true };
     const foul = inspectFoulDetails({ ...DEFAULT_RULES, noMetal: true }, [metal, p2]);
     expect(foul?.who).toBe(0);
     expect(foul?.reason).toContain("Steel Clone");
@@ -187,7 +181,7 @@ describe("full match flows", () => {
   });
 
   it("clamps falling pen to FLOOR_Z with bounce", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     w.pens[1].pos = v(TEAK.w + 4, 26);
     w.pens[1].out = true;
     w.pens[1].fallVz = 40;
@@ -197,7 +191,7 @@ describe("full match flows", () => {
   });
 
   it("fast-spinning Hex Pencil does not tunnel through opponent", () => {
-    const w = makeWorld(penById("hex"), penById("045"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("hex"), penById("045"));
     w.pens[0].pos = v(45, 26);
     w.pens[0].angle = 0;
     w.pens[0].omega = 28;
@@ -216,7 +210,7 @@ describe("full match flows", () => {
 describe("bots and roster", () => {
   it("every bot produces finite valid ShotCommands across positions", () => {
     for (const def of BOTS) {
-      const w = makeWorld(penById("045"), penById(def.penId), EMPTY_MODS, def.mods);
+      const w = makeWorld(penById("045"), penById(def.penId), TEAK, 3, def.level, "neutral", def.archetype);
       for (const distX of [58, 74, 88]) {
         w.pens[1].pos = v(distX, 26);
         const cmd = botShot(def, w.pens[1], w.pens[0], w);
@@ -232,7 +226,7 @@ describe("bots and roster", () => {
 
   it("every ROSTER pen can be instantiated and played without throwing", () => {
     for (const spec of ROSTER) {
-      const w = makeWorld(spec, penById("045"), EMPTY_MODS, EMPTY_MODS);
+      const w = makeWorld(spec, penById("045"));
       applyShot(w.pens[0], { place: { x: 22, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 0, power: 0.5 }, false, DEFAULT_RULES);
       stepWorld(w, 1 / 120, DEFAULT_RULES);
       expect(Number.isFinite(w.pens[0].pos.x)).toBe(true);
@@ -264,14 +258,12 @@ describe("box storage edge cases", () => {
       expect(box.owned).not.toContain("metal");
       expect(box.owned).toContain(box.equipped);
 
-      // Remove down to last pen, then confirm losePen refuses to remove the final pen
       while (box.owned.length > 1) {
         losePen(box, box.owned[0]!);
       }
       const last = box.owned[0]!;
       losePen(box, last);
       expect(box.owned).toEqual([last]);
-      expect(modsFor(box, "045").tape).toBe(0);
     } finally {
       Object.defineProperty(globalThis, "localStorage", {
         configurable: true,
@@ -301,7 +293,7 @@ describe("box storage edge cases", () => {
     }
   });
 
-  it("tracks W/L stats, streak, bestStreak, and Bench Ladder progression safely", () => {
+  it("tracks W/L stats, streak, bestStreak, and 6-rival Bench Ladder progression safely", () => {
     const prevStorage = globalThis.localStorage;
     const store = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", {
@@ -317,7 +309,7 @@ describe("box storage edge cases", () => {
       expect(nextRival(box.beatenBots)?.id).toBe("golu");
       recordMatchResult(box, true, "golu");
       recordMatchResult(box, true, "pinky");
-      recordMatchResult(box, true, "pinky"); // duplicate ignored
+      recordMatchResult(box, true, "pinky");
       expect(box.wins).toBe(3);
       expect(box.streak).toBe(3);
       expect(box.bestStreak).toBe(3);
@@ -332,6 +324,8 @@ describe("box storage edge cases", () => {
       recordMatchResult(box, true, "bunty");
       recordMatchResult(box, true, "monitor");
       recordMatchResult(box, true, "nephew");
+      expect(nextRival(box.beatenBots)?.id).toBe("aarav");
+      recordMatchResult(box, true, "aarav");
       expect(nextRival(box.beatenBots)).toBeNull();
     } finally {
       Object.defineProperty(globalThis, "localStorage", {
@@ -342,14 +336,14 @@ describe("box storage edge cases", () => {
   });
 
   it("tactical bot placement stays inside legal half and differs by personality", () => {
-    const w = makeWorld(penById("045"), penById("gripper"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("gripper"));
     w.pens[1].pos = v(82, 42);
     const mon = botShot(BOTS.find((b) => b.id === "monitor")!, w.pens[1], w.pens[0], w);
     expect(mon.place.x).toBeLessThan(82);
     expect(mon.place.x).toBeGreaterThan(TEAK.w / 2);
     expect(mon.place.y).toBeLessThan(42);
 
-    const w2 = makeWorld(penById("045"), penById("metal"), EMPTY_MODS, EMPTY_MODS);
+    const w2 = makeWorld(penById("045"), penById("metal"));
     w2.pens[1].pos = v(78, 26);
     const neph = botShot(BOTS.find((b) => b.id === "nephew")!, w2.pens[1], w2.pens[0], w2);
     expect(neph.place.x).toBeLessThan(78);

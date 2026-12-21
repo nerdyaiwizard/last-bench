@@ -4,7 +4,11 @@ import { closestSegSeg } from "./capsule.ts";
 import { add, clamp, cross, crossZ, dot, len, norm, scale, sub, v, type Vec2 } from "./vec2.ts";
 import type { PenBody, StepEvent } from "./world.ts";
 
-/** Return friction multiplier for the zone containing `pos` (1 if outside all zones). */
+const RAIL_GLIDE_MU_MULT = [1, 0.7, 0.55, 0.4] as const;
+const RAIL_GLIDE_TANG_BOOST = [0, 0.1, 0.14, 0.18] as const;
+const RESONANCE_PING_BOOST = [0, 0.08, 0.12, 0.16] as const;
+
+/** Return friction multiplier for all zones containing `pos` (1 if outside all zones). */
 export function zoneFrictionAt(zones: readonly DeskZone[], pos: Vec2): number {
   let mult = 1;
   for (const z of zones) {
@@ -53,7 +57,6 @@ export function closestSegAabb(
     [c01, c00],
   ];
 
-  // Check if either endpoint lies inside the box or any edge crosses the segment
   const mid = scale(add(a, b), 0.5);
   const insidePts = [a, b, mid].filter((p) => pointInsideAabb(p, obs));
   if (insidePts.length > 0) {
@@ -77,7 +80,6 @@ export function closestSegAabb(
   for (const [e0, e1] of edges) {
     const hit = closestSegSeg(a, b, e0, e1);
     if (hit.crossed) {
-      // Segment crosses right through the box without endpoints inside: compute MTV at midpoint of overlap
       const mtv = mtvNormalForPoint(hit.pa, obs);
       const boxCenter = v(obs.x + obs.w / 2, obs.y + obs.h / 2);
       const outN = norm(sub(mid, boxCenter));
@@ -91,7 +93,6 @@ export function closestSegAabb(
     }
   }
 
-  // Strictly outside: minimum distance over 4 edges + 2 endpoints
   let bestDist = Infinity;
   let bestSeg = a;
   let bestBox = closestPointOnAabb(a, obs);
@@ -138,13 +139,28 @@ export function resolvePenObstacle(
   const vn = dot(vp, hit.n);
   if (vn >= 0) return null;
 
+  const inertia = inertiaOf(p.spec);
   const invM = 1 / p.spec.mass;
-  const invI = 1 / inertiaOf(p.spec);
+  const invI = 1 / inertia;
   const rn = cross(r, hit.n);
   const denomN = invM + rn * rn * invI;
   if (denomN <= 1e-12) return null;
 
-  const e = Math.min(0.92, Math.max(p.spec.restitution, obs.restitution));
+  const preKE = 0.5 * p.spec.mass * dot(p.vel, p.vel) + 0.5 * inertia * p.omega * p.omega;
+
+  let e = Math.min(0.92, Math.max(p.spec.restitution, obs.restitution));
+  let triggeredAbility: StepEvent["ability"];
+  let triggeredLabel: string | undefined;
+
+  // Sparkle Neon: Resonance Ping — 1st obstacle bounce per flick gains restitution
+  if (p.spec.id === "sparkle" && p.abilityRank > 0 && !p.abilityUsedThisTurn) {
+    e = Math.min(0.94, e + RESONANCE_PING_BOOST[p.abilityRank]);
+    p.abilityUsedThisTurn = true;
+    p.abilityPulse = 0.55;
+    triggeredAbility = "resonance_ping";
+    triggeredLabel = "RESONANCE PING!";
+  }
+
   const j = (-(1 + e) * vn) / denomN;
   const Jn = scale(hit.n, j);
   p.vel = add(p.vel, scale(Jn, invM));
@@ -158,17 +174,51 @@ export function resolvePenObstacle(
     const rt = cross(r, t);
     const denomT = invM + rt * rt * invI;
     if (denomT > 1e-12) {
-      const muObs = obs.kind === "eraser" ? 0.55 : 0.18;
+      let muObs = obs.kind === "eraser" ? 0.55 : 0.18;
+      // Trimax Tank: Rail-Glide Bank — triangular rail glides cleanly along flat bumpers
+      if (p.spec.id === "trimax" && p.abilityRank > 0) {
+        muObs *= RAIL_GLIDE_MU_MULT[p.abilityRank];
+      }
       const jt = clamp(-dot(vp2, t) / denomT, -muObs * Math.abs(j), muObs * Math.abs(j));
       const Jt = scale(t, jt);
       p.vel = add(p.vel, scale(Jt, invM));
       p.omega += cross(r, Jt) * invI;
+
+      if (p.spec.id === "trimax" && p.abilityRank > 0 && Math.abs(dot(p.vel, t)) > 2) {
+        const boost = RAIL_GLIDE_TANG_BOOST[p.abilityRank];
+        const vNorm = dot(p.vel, hit.n);
+        const vTang = dot(p.vel, t) * (1 + boost);
+        const candVel = add(scale(hit.n, vNorm), scale(t, vTang));
+        const candKE = 0.5 * p.spec.mass * dot(candVel, candVel) + 0.5 * inertia * p.omega * p.omega;
+        if (candKE <= preKE * 1.0001) {
+          p.vel = candVel;
+        } else {
+          // Energy-safe clamp: never create free kinetic energy on an obstacle bank.
+          const rotKE = 0.5 * inertia * p.omega * p.omega;
+          const linBudget = Math.max(0, preKE - rotKE);
+          const maxLinSpeed = Math.sqrt((2 * linBudget) / p.spec.mass);
+          const candLen = len(candVel);
+          if (candLen > 1e-6) p.vel = scale(candVel, Math.min(1, maxLinSpeed / candLen));
+        }
+        p.abilityPulse = 0.45;
+        if (!triggeredAbility) {
+          triggeredAbility = "rail_glide";
+          triggeredLabel = "RAIL GLIDE!";
+        }
+      }
     }
   }
 
   const imp = Math.abs(j);
   if (imp <= 2) return null;
-  return { kind: "clack", at: hit.boxPt, heavy: imp > 45, impulse: imp };
+  return {
+    kind: "clack",
+    at: hit.boxPt,
+    heavy: imp > 45,
+    impulse: imp,
+    ability: triggeredAbility,
+    label: triggeredLabel,
+  };
 }
 
 /** Push an active pen cleanly out of static obstacles during placement or post-collision. */

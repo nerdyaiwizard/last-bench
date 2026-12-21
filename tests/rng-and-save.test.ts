@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createRng, hashSeed } from "../src/physics/rng.ts";
 import {
-  addPenXp,
+  addPenPlayMs,
   DEFAULT_PREFS,
   loadSave,
   migrateV1,
@@ -66,7 +66,7 @@ describe("deterministic PRNG", () => {
 });
 
 describe("SaveV2 migration & preferences", () => {
-  it("migrates v1 save losslessly into v2 while preserving stats, mods, and names", () => {
+  it("migrates v1 save losslessly while dropping legacy mods and keeping stats/names", () => {
     const v1 = {
       owned: ["stick10", "045", "gel"],
       equipped: "gel",
@@ -87,9 +87,7 @@ describe("SaveV2 migration & preferences", () => {
       expect(s.version).toBe(2);
       expect(s.owned).toEqual(["stick10", "045", "gel"]);
       expect(s.equipped).toBe("gel");
-      expect(s.mods.gel?.tape).toBe(2);
-      expect(s.mods.gel?.doubleCap).toBe(true);
-      // Explicit v1 reducedMotion: false overrides OS media query
+      expect("mods" in s).toBe(false);
       expect(s.reducedMotion).toBe(false);
       expect(s.muted).toBe(true);
       expect(s.wins).toBe(7);
@@ -98,7 +96,7 @@ describe("SaveV2 migration & preferences", () => {
       expect(s.p1Name).toBe("Shubham");
       expect(s.p2Name).toBe("Raju");
       expect(s.prefs).toEqual(DEFAULT_PREFS);
-      expect(s.onboarded).toBe(true); // Returning players skip first-shot tutorial
+      expect(s.onboarded).toBe(true);
 
       saveState(s);
       expect(store.has(SAVE_KEY_V2)).toBe(true);
@@ -113,7 +111,7 @@ describe("SaveV2 migration & preferences", () => {
     });
   });
 
-  it("sanitizes corrupted v2 preferences and negative XP safely", () => {
+  it("migrates legacy penXp into capped penPlayMs and sanitizes invalid prefs/ids", () => {
     const raw = {
       version: 2,
       owned: ["invalid"],
@@ -126,7 +124,7 @@ describe("SaveV2 migration & preferences", () => {
         haptics: 0,
         crowdSfx: "true",
       },
-      penXp: { "045": -50, stick10: 125.9, fakePen: 999 },
+      penXp: { "045": -50, stick10: 10, gel: 9999, fakePen: 999 },
     };
     const migrated = migrateV1(raw);
     expect(migrated.owned).toEqual(["stick10", "hex", "045"]);
@@ -134,19 +132,22 @@ describe("SaveV2 migration & preferences", () => {
     expect(migrated.prefs.touchMode).toBe("pull");
     expect(migrated.prefs.portraitPassMode).toBe("flip");
     expect(migrated.prefs.sightline).toBe("balanced");
-    expect(migrated.penXp["045"]).toBe(0);
-    expect(migrated.penXp.stick10).toBe(125);
-    expect(migrated.penXp.fakePen).toBeUndefined();
+    expect(migrated.penPlayMs["045"]).toBeUndefined();
+    expect(migrated.penPlayMs.stick10).toBe(300_000);
+    expect(migrated.penPlayMs.gel).toBe(1_800_000); // capped at 30 min (Lv.2 max)
+    expect(migrated.penPlayMs.fakePen).toBeUndefined();
   });
 
-  it("accumulates pen Mastery XP cleanly", () => {
+  it("accumulates active penPlayMs and returns level-up transitions", () => {
     withMockBrowser({}, false, () => {
       const s = loadSave();
-      addPenXp(s, "045", 80);
-      addPenXp(s, "045", 45);
-      expect(s.penXp["045"]).toBe(125);
-      addPenXp(s, "unknown", 50);
-      expect(s.penXp.unknown).toBeUndefined();
+      const r1 = addPenPlayMs(s, "045", 10 * 60_000);
+      expect(r1).toEqual({ prevLevel: 1, newLevel: 1 });
+      const r2 = addPenPlayMs(s, "045", 20 * 60_000);
+      expect(r2).toEqual({ prevLevel: 1, newLevel: 2 });
+      expect(s.penPlayMs["045"]).toBe(30 * 60_000);
+      addPenPlayMs(s, "unknown", 50_000);
+      expect(s.penPlayMs.unknown).toBeUndefined();
     });
   });
 });

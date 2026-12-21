@@ -145,6 +145,17 @@ export function drawReplayFrame(
     },
   ];
   drawDesk(ctx, cam, dw, dd, replayPens, frame.t, m.world.arenaId);
+  for (const dz of m.world.dynamicZones) {
+    const center = toScreen(cam, v(dz.x + dz.w * 0.5, dz.y + dz.h * 0.5), dw, dd);
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.rotate((cam.baseDeg * Math.PI) / 180 + cam.seat * Math.PI);
+    ctx.fillStyle = dz.source === "gel" ? "rgba(61, 255, 176, 0.28)" : "rgba(28, 72, 178, 0.28)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, Math.max(6, dz.w * cam.s * 0.5), Math.max(4, dz.h * cam.s * 0.5), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
   for (const st of m.world.stains) {
     const p = toScreen(cam, st, dw, dd);
     ctx.fillStyle = "rgba(18,44,110,0.36)";

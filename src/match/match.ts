@@ -2,15 +2,22 @@ import { promoteToDoubleKo, startKo, stepKo, skipKo, type KoState } from "../cin
 import { arenaById, type ArenaId } from "../desks/arenas.ts";
 import type { ShotCommand } from "../input/command.ts";
 import { DEFAULT_RULES, matchOver, type HouseRules } from "./rules.ts";
-import type { Mods, PenSpec } from "../pens/roster.ts";
-import { visibleCheat } from "../pens/roster.ts";
+import {
+  COMMON_GROUND_LEVEL,
+  resolveArchetypeForLevel,
+  type PenArchetypeId,
+  type PenLevel,
+  type PenSpec,
+} from "../pens/roster.ts";
 import { ReplayBuffer, type ReplayFrame } from "../physics/replay.ts";
 import {
   applyHexStub,
+  applyLaunchAbilities,
   applyShot,
   atRest,
   clampToHalf,
   endpoints,
+  expireDynamicZones,
   makeWorld,
   pairOut,
   separatePens,
@@ -27,10 +34,13 @@ export type Phase = "place" | "aim" | "rolling" | "cinema" | "between" | "over";
 
 export const MAX_ROLL_SEC = 8.0;
 export const PERIOD_SIX_SEC = 12.0;
+export const MAX_AIM_CREDIT_SEC = 12.0;
+export const MIN_ACTIVE_CREDIT_MS = 15_000;
 
 export interface Fighter {
   spec: PenSpec;
-  mods: Mods;
+  level: PenLevel;
+  archetype: PenArchetypeId;
   name: string;
   human: boolean;
   botId?: string;
@@ -81,6 +91,10 @@ export interface MatchState {
   turnTimer: number;
   singleKo: boolean;
   keepTurnOnMiss: boolean;
+  /** Anti-AFK active match play-time in seconds (aim capped at 12s/turn, pauses when hidden). */
+  activePlaySec: number;
+  turnAimCreditSec: number;
+  commonGround: boolean;
   drillLayout?: { p1Pos: Vec2; p1YawDeg: number; p2Pos: Vec2; p2YawDeg: number };
 }
 
@@ -92,6 +106,7 @@ export interface StepMatchFlags {
   teeter: boolean;
   nearSave: boolean;
   turnExpired: boolean;
+  ability: boolean;
 }
 
 export function inspectFoulDetails(
@@ -101,9 +116,6 @@ export function inspectFoulDetails(
   for (const f of [0, 1] as const) {
     if (rules.noMetal && fighters[f].spec.metal) {
       return { who: f, reason: `${fighters[f].name}: ${fighters[f].spec.name} breaks the No Metal rule.` };
-    }
-    if (rules.originalOnly && visibleCheat(fighters[f].mods)) {
-      return { who: f, reason: `${fighters[f].name}: Coin in barrel breaks Original Pens Only.` };
     }
   }
   return null;
@@ -124,14 +136,30 @@ export function startMatch(
   cinemaOn = true,
   practice = false,
   arenaId: ArenaId = "teak",
+  commonGround = false,
 ): MatchState {
-  const foul = practice ? null : inspectFoulDetails(rules, [a, b]);
+  const normA: Fighter = commonGround
+    ? { ...a, level: COMMON_GROUND_LEVEL, archetype: "neutral" }
+    : { ...a, archetype: resolveArchetypeForLevel(a.archetype, a.level) };
+  const normB: Fighter = commonGround
+    ? { ...b, level: COMMON_GROUND_LEVEL, archetype: "neutral" }
+    : { ...b, archetype: resolveArchetypeForLevel(b.archetype, b.level) };
+
+  const foul = practice ? null : inspectFoulDetails(rules, [normA, normB]);
   const arena = arenaById(arenaId);
-  const world = makeWorld(a.spec, b.spec, a.mods, b.mods, arena);
+  const world = makeWorld(
+    normA.spec,
+    normB.spec,
+    arena,
+    normA.level,
+    normB.level,
+    normA.archetype,
+    normB.archetype,
+  );
   return {
     world,
     rules,
-    fighters: [a, b],
+    fighters: [normA, normB],
     turn: 0,
     opener: 0,
     openingFlick: true,
@@ -167,6 +195,9 @@ export function startMatch(
     turnTimer: PERIOD_SIX_SEC,
     singleKo: false,
     keepTurnOnMiss: false,
+    activePlaySec: 0,
+    turnAimCreditSec: 0,
+    commonGround,
   };
 }
 
@@ -219,12 +250,17 @@ export function fire(m: MatchState, cmd: ShotCommand): void {
   m.replayClock = 0;
   m.sawHitThisShot = false;
   m.lastShotContactT = cmd.contactT;
-  applyShot(livePen(m), cmd, m.openingFlick, m.rules);
+  const actor = livePen(m);
+  applyShot(actor, cmd, m.openingFlick, m.rules);
+  const launchEv = applyLaunchAbilities(m.world, actor, cmd);
+  if (launchEv?.label) {
+    showCallout(m, launchEv.label, launchEv.ability === "lubricant_arc" ? "ink" : "gold");
+  }
   m.replayBuffer.push(m.world, 0);
   m.openingFlick = false;
   m.shotsThisRound += 1;
   m.phase = "rolling";
-  m.lastImpact = copy(livePen(m).pos);
+  m.lastImpact = copy(actor.pos);
 }
 
 function processEvents(
@@ -234,12 +270,26 @@ function processEvents(
 ): boolean {
   let sawCollision = false;
   for (const e of events) {
+    if (e.kind === "ability") {
+      flags.ability = true;
+      if (e.label) {
+        const tone: StyleCallout["tone"] =
+          e.ability === "capillary_spill" || e.ability === "lubricant_arc" ? "ink" : "gold";
+        showCallout(m, e.label, tone);
+      }
+      if (e.ability === "splinter_guard" && !m.reducedMotion) {
+        m.hitShake = Math.max(m.hitShake, 0.7);
+      }
+    }
     if (e.kind === "clack") {
       sawCollision = true;
       flags.clack = true;
       flags.heavy = flags.heavy || e.heavy;
       m.lastImpact = e.at;
-      if (!m.sawHitThisShot && (m.lastShotContactT <= 0.16 || m.lastShotContactT >= 0.84) && e.heavy) {
+      if (e.ability && e.label) {
+        flags.ability = true;
+        showCallout(m, e.label, "gold");
+      } else if (!m.sawHitThisShot && (m.lastShotContactT <= 0.16 || m.lastShotContactT >= 0.84) && e.heavy) {
         showCallout(m, "TAIL WHIP!", "gold");
       }
       m.sawHitThisShot = true;
@@ -250,7 +300,7 @@ function processEvents(
       flags.ink = true;
       m.sawHitThisShot = true;
       m.lastImpact = e.at;
-      showCallout(m, "INK SPLASH!", "ink");
+      showCallout(m, e.label ?? "INK SPLASH!", "ink");
       if (!m.reducedMotion) m.hitShake = Math.max(m.hitShake, 0.65);
     }
     if (e.kind === "snap") {
@@ -275,7 +325,7 @@ function processEvents(
   return sawCollision;
 }
 
-export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
+export function stepMatch(m: MatchState, dt: number, isVisible = true): StepMatchFlags {
   const flags: StepMatchFlags = {
     clack: false,
     heavy: false,
@@ -284,6 +334,7 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
     teeter: false,
     nearSave: false,
     turnExpired: false,
+    ability: false,
   };
   m.simClock += dt;
   if (m.snapBanner > 0) m.snapBanner = Math.max(0, m.snapBanner - dt);
@@ -292,6 +343,20 @@ export function stepMatch(m: MatchState, dt: number): StepMatchFlags {
     m.callout.ttl -= dt;
     if (m.callout.ttl <= 0) m.callout = null;
   }
+
+  // Anti-AFK active match time: aim/place capped at 12s per turn; rolling & cinema count while visible.
+  if (isVisible && m.inspectFoul === null) {
+    if ((m.phase === "place" || m.phase === "aim") && m.fighters[m.turn].human) {
+      if (m.turnAimCreditSec < MAX_AIM_CREDIT_SEC) {
+        const credit = Math.min(dt, MAX_AIM_CREDIT_SEC - m.turnAimCreditSec);
+        m.turnAimCreditSec += credit;
+        m.activePlaySec += credit;
+      }
+    } else if (m.phase === "rolling" || m.phase === "cinema") {
+      m.activePlaySec += dt;
+    }
+  }
+
   if (m.snapFreeze > 0) {
     m.snapFreeze = Math.max(0, m.snapFreeze - dt);
     return flags;
@@ -377,6 +442,7 @@ function captureTurnOrigin(m: MatchState): void {
   const active = m.world.pens[m.turn];
   m.turnStartPos = copy(active.pos);
   m.turnStartAngle = active.angle;
+  m.turnAimCreditSec = 0;
 }
 
 function resolveRound(m: MatchState): void {
@@ -400,6 +466,7 @@ function resolveRound(m: MatchState): void {
     separatePens(m.world);
   }
   if (result === "none") {
+    expireDynamicZones(m.world);
     if (m.practice || m.keepTurnOnMiss) {
       m.turn = 0;
       m.phase = "place";
@@ -469,9 +536,11 @@ function resetRound(m: MatchState, opener: 0 | 1): void {
   m.world = makeWorld(
     m.fighters[0].spec,
     m.fighters[1].spec,
-    m.fighters[0].mods,
-    m.fighters[1].mods,
     arena,
+    m.fighters[0].level,
+    m.fighters[1].level,
+    m.fighters[0].archetype,
+    m.fighters[1].archetype,
   );
   if (m.drillLayout) {
     m.world.pens[0].pos = copy(m.drillLayout.p1Pos);
@@ -513,6 +582,11 @@ export function trySkipKo(m: MatchState): void {
       finishCinema(m);
     }
   }
+}
+
+export function activePlayCreditMs(m: MatchState): number {
+  const ms = Math.floor(m.activePlaySec * 1000);
+  return ms >= MIN_ACTIVE_CREDIT_MS ? ms : 0;
 }
 
 export { atRest, worldSettled };

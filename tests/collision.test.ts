@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
 import { closestSegSeg, segmentsCross } from "../src/physics/capsule.ts";
-import { EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById } from "../src/pens/roster.ts";
 import { v } from "../src/physics/vec2.ts";
 import { applyShot, makeWorld, overlapDepth, stepWorld } from "../src/physics/world.ts";
 
@@ -22,7 +22,7 @@ describe("capsule closest points", () => {
 
 describe("no pass-through", () => {
   it("uncrosses two pens stacked in an X", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     w.pens[0].pos = v(50, 26);
     w.pens[0].angle = 0;
     w.pens[1].pos = v(50, 26);
@@ -33,7 +33,7 @@ describe("no pass-through", () => {
   });
 
   it("a full-power head-on flick hits instead of ghosting through", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     w.pens[0].pos = v(28, 26);
     w.pens[0].angle = 0;
     w.pens[1].pos = v(52, 26);

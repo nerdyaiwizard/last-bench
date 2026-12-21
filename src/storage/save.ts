@@ -1,10 +1,30 @@
-import { EMPTY_MODS, isValidPenId, type Mods } from "../pens/roster.ts";
+import {
+  isValidArchetypeId,
+  isValidPenId,
+  levelForPlayMs,
+  type PenArchetypeId,
+  type PenLevel,
+} from "../pens/roster.ts";
+import {
+  applyTrophyDelta,
+  colosseumRatingFrom,
+  COLOSSEUM_THRESHOLD,
+  DAILY_LUCKY_BOX_CAP,
+  permanentRoadTrophies,
+  ROAD_MILESTONES,
+  seasonIdForDate,
+  softResetColosseumRating,
+  type LuckyBoxReward,
+} from "../modes/benchRoad.ts";
+import { STORY_CHAPTERS, STORY_FIRST_CLEAR_CREDIT_MS, storyChapterById } from "../modes/story.ts";
+import type { QueueType } from "../protocol/pvp.ts";
 import { cleanName } from "../ui/escape.ts";
 
 export const SAVE_KEY_V1 = "last-bench-geometry-box-v1";
 export const SAVE_KEY_V2 = "last-bench-geometry-box-v2";
 
-const KNOWN_BOT_IDS = new Set(["golu", "pinky", "bunty", "monitor", "nephew"]);
+const KNOWN_BOT_IDS = new Set(["golu", "pinky", "bunty", "monitor", "nephew", "aarav"]);
+const KNOWN_CHAPTER_IDS = new Set(STORY_CHAPTERS.map((c) => c.id));
 const KNOWN_DRILL_IDS = new Set([
   "d1-first-flick",
   "d2-top-lip",
@@ -23,6 +43,8 @@ const KNOWN_DRILL_IDS = new Set([
   "d15-final-boss",
 ]);
 const STARTER_PENS = ["stick10", "hex", "045"];
+const LEGACY_XP_TO_MS = 30_000;
+const LEGACY_XP_MS_CAP = 30 * 60_000; // cap legacy XP migration at Lv.2 (30 min)
 
 export type TouchMode = "pull" | "swipe";
 export type PortraitPassMode = "flip" | "tabletop";
@@ -46,28 +68,63 @@ export const DEFAULT_PREFS: ControlPrefs = {
   crowdSfx: true,
 };
 
+export const DAILY_FREEZE_MAX = 1;
+export const DAILY_FREEZE_RECHARGE_CLEARS = 3;
+
 export interface DailyProgress {
   lastDate: string;
   streak: number;
   bestStreak: number;
+  /** 1-day freeze grace charges (0..1); recharges after 3 consecutive daily clears. */
+  freezeCharges?: number;
+  freezeProgress?: number;
 }
+
+export interface StoryProgress {
+  clearedChapters: string[];
+  currentChapter: number;
+}
+
+export interface LuckyBoxProgress {
+  date: string;
+  openedToday: number;
+  pending: number;
+}
+
+const KNOWN_MILESTONE_IDS = new Set(ROAD_MILESTONES.map((m) => m.id));
 
 export interface SaveV2 {
   version: 2;
   owned: string[];
   equipped: string;
-  mods: Record<string, Mods>;
   reducedMotion: boolean;
   muted: boolean;
   wins: number;
   losses: number;
   streak: number;
+  lossStreak: number;
   bestStreak: number;
   beatenBots: string[];
   p1Name: string;
   p2Name: string;
   prefs: ControlPrefs;
-  penXp: Record<string, number>;
+  /** Anti-AFK verified active match play-time in ms (server-authoritative in Milestone 2). */
+  penPlayMs: Record<string, number>;
+  /** Non-active bonus mastery credits in ms (Story first-clear, Lucky Box, duplicate trophy, road milestones). */
+  penBonusMs: Record<string, number>;
+  penArchetype: Record<string, PenArchetypeId>;
+  story: StoryProgress;
+  /** Permanent Trophy Road progress (0..COLOSSEUM_THRESHOLD; never resets across seasons). */
+  trophies: number;
+  bestTrophies: number;
+  /** Seasonal Colosseum Rating earned above COLOSSEUM_THRESHOLD (soft-resets via multiplier every 28d). */
+  colosseumRating: number;
+  bestColosseumRating: number;
+  claimedMilestones: string[];
+  seasonId: string;
+  luckyBoxes: LuckyBoxProgress;
+  onlineQueuePref: QueueType;
+  benchLegend: boolean;
   drillStars: Record<string, number>;
   daily: DailyProgress;
   gauntletBest: number;
@@ -87,36 +144,34 @@ export function defaultSave(reducedMotion = detectOsReducedMotion()): SaveV2 {
     version: 2,
     owned: [...STARTER_PENS],
     equipped: "045",
-    mods: {},
     reducedMotion,
     muted: false,
     wins: 0,
     losses: 0,
     streak: 0,
+    lossStreak: 0,
     bestStreak: 0,
     beatenBots: [],
     p1Name: "P1",
     p2Name: "P2",
     prefs: { ...DEFAULT_PREFS },
-    penXp: {},
+    penPlayMs: {},
+    penBonusMs: {},
+    penArchetype: {},
+    story: { clearedChapters: [], currentChapter: 0 },
+    trophies: 0,
+    bestTrophies: 0,
+    colosseumRating: 0,
+    bestColosseumRating: 0,
+    claimedMilestones: [],
+    seasonId: seasonIdForDate(),
+    luckyBoxes: { date: "", openedToday: 0, pending: 0 },
+    onlineQueuePref: "common",
+    benchLegend: false,
     drillStars: {},
-    daily: { lastDate: "", streak: 0, bestStreak: 0 },
+    daily: { lastDate: "", streak: 0, bestStreak: 0, freezeCharges: DAILY_FREEZE_MAX, freezeProgress: 0 },
     gauntletBest: 0,
     onboarded: false,
-  };
-}
-
-function sanitizeMods(raw: unknown): Mods {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...EMPTY_MODS };
-  const r = raw as Record<string, unknown>;
-  const tapeNum = typeof r.tape === "number" ? r.tape : Number(r.tape);
-  const tape = (Number.isFinite(tapeNum) ? Math.max(0, Math.min(3, Math.round(tapeNum))) : 0) as 0 | 1 | 2 | 3;
-  return {
-    tape,
-    doubleCap: typeof r.doubleCap === "boolean" ? r.doubleCap : false,
-    coin: typeof r.coin === "boolean" ? r.coin : false,
-    rubber: typeof r.rubber === "boolean" ? r.rubber : false,
-    extraRefill: typeof r.extraRefill === "boolean" ? r.extraRefill : false,
   };
 }
 
@@ -144,7 +199,10 @@ function sanitizePrefs(raw: unknown): ControlPrefs {
   };
 }
 
-/** Migrate a v1 or partial v2 payload into a validated SaveV2 object. */
+/**
+ * Migrate a v1 or partial/legacy v2 payload into a validated v3 SaveV2 object.
+ * Silently drops legacy `mods` keys and gently converts `penXp` into `penPlayMs` (capped at 30m).
+ */
 export function migrateV1(raw: unknown): SaveV2 {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultSave();
   const p = raw as Record<string, unknown>;
@@ -153,12 +211,6 @@ export function migrateV1(raw: unknown): SaveV2 {
   const safeOwned = owned.length > 0 ? owned : [...STARTER_PENS];
   const eqRaw = typeof p.equipped === "string" && isValidPenId(p.equipped) ? p.equipped : "045";
   const equipped = safeOwned.includes(eqRaw) ? eqRaw : safeOwned[0]!;
-  const mods: Record<string, Mods> = {};
-  if (p.mods && typeof p.mods === "object" && !Array.isArray(p.mods)) {
-    for (const [id, m] of Object.entries(p.mods as Record<string, unknown>)) {
-      if (isValidPenId(id)) mods[id] = sanitizeMods(m);
-    }
-  }
   const beatenRaw = Array.isArray(p.beatenBots) ? p.beatenBots : [];
   const beatenBots = [
     ...new Set(beatenRaw.filter((id): id is string => typeof id === "string" && KNOWN_BOT_IDS.has(id))),
@@ -166,13 +218,78 @@ export function migrateV1(raw: unknown): SaveV2 {
   const wins = nonNegInt(p.wins);
   const losses = nonNegInt(p.losses);
   const streak = nonNegInt(p.streak);
+  const lossStreak = nonNegInt(p.lossStreak);
   const bestStreak = Math.max(streak, nonNegInt(p.bestStreak));
-  const penXp: Record<string, number> = {};
-  if (p.penXp && typeof p.penXp === "object" && !Array.isArray(p.penXp)) {
-    for (const [id, xp] of Object.entries(p.penXp as Record<string, unknown>)) {
-      if (isValidPenId(id)) penXp[id] = nonNegInt(xp);
+
+  const penPlayMs: Record<string, number> = {};
+  if (p.penPlayMs && typeof p.penPlayMs === "object" && !Array.isArray(p.penPlayMs)) {
+    for (const [id, ms] of Object.entries(p.penPlayMs as Record<string, unknown>)) {
+      if (isValidPenId(id)) penPlayMs[id] = nonNegInt(ms);
     }
   }
+  if (p.penXp && typeof p.penXp === "object" && !Array.isArray(p.penXp)) {
+    for (const [id, xp] of Object.entries(p.penXp as Record<string, unknown>)) {
+      if (!isValidPenId(id) || id in penPlayMs) continue;
+      const converted = Math.min(LEGACY_XP_MS_CAP, nonNegInt(xp) * LEGACY_XP_TO_MS);
+      if (converted > 0) penPlayMs[id] = converted;
+    }
+  }
+
+  const penBonusMs: Record<string, number> = {};
+  if (p.penBonusMs && typeof p.penBonusMs === "object" && !Array.isArray(p.penBonusMs)) {
+    for (const [id, ms] of Object.entries(p.penBonusMs as Record<string, unknown>)) {
+      if (isValidPenId(id)) penBonusMs[id] = nonNegInt(ms);
+    }
+  }
+
+  const penArchetype: Record<string, PenArchetypeId> = {};
+  if (p.penArchetype && typeof p.penArchetype === "object" && !Array.isArray(p.penArchetype)) {
+    for (const [id, arch] of Object.entries(p.penArchetype as Record<string, unknown>)) {
+      if (isValidPenId(id) && isValidArchetypeId(arch)) {
+        penArchetype[id] = arch;
+      }
+    }
+  }
+
+  const storyRaw =
+    p.story && typeof p.story === "object" && !Array.isArray(p.story)
+      ? (p.story as Record<string, unknown>)
+      : {};
+  const clearedRaw = Array.isArray(storyRaw.clearedChapters) ? storyRaw.clearedChapters : [];
+  const clearedChapters = [
+    ...new Set(clearedRaw.filter((id): id is string => typeof id === "string" && KNOWN_CHAPTER_IDS.has(id))),
+  ];
+  const currentChapter = Math.min(STORY_CHAPTERS.length - 1, nonNegInt(storyRaw.currentChapter));
+  const curSeason = seasonIdForDate();
+  const rawSeason = typeof p.seasonId === "string" && p.seasonId.length > 0 ? p.seasonId.slice(0, 12) : curSeason;
+  const rawTrophies = nonNegInt(p.trophies);
+  const trophies = permanentRoadTrophies(rawTrophies);
+  const rawColosseum = Math.max(nonNegInt(p.colosseumRating), colosseumRatingFrom(rawTrophies));
+  const colosseumRating =
+    rawSeason !== curSeason ? softResetColosseumRating(rawColosseum) : rawColosseum;
+  const bestTrophies = Math.max(trophies, Math.min(COLOSSEUM_THRESHOLD, nonNegInt(p.bestTrophies)));
+  const bestColosseumRating = Math.max(
+    colosseumRating,
+    rawColosseum,
+    nonNegInt(p.bestColosseumRating),
+    colosseumRatingFrom(nonNegInt(p.bestTrophies)),
+  );
+  const claimedRaw = Array.isArray(p.claimedMilestones) ? p.claimedMilestones : [];
+  const claimedMilestones = [
+    ...new Set(claimedRaw.filter((id): id is string => typeof id === "string" && KNOWN_MILESTONE_IDS.has(id))),
+  ];
+  const lbRaw =
+    p.luckyBoxes && typeof p.luckyBoxes === "object" && !Array.isArray(p.luckyBoxes)
+      ? (p.luckyBoxes as Record<string, unknown>)
+      : {};
+  const luckyBoxes: LuckyBoxProgress = {
+    date: typeof lbRaw.date === "string" ? lbRaw.date.slice(0, 10) : "",
+    openedToday: Math.min(DAILY_LUCKY_BOX_CAP, nonNegInt(lbRaw.openedToday)),
+    pending: Math.min(10, nonNegInt(lbRaw.pending)),
+  };
+  const onlineQueuePref: QueueType = p.onlineQueuePref === "ladder" ? "ladder" : "common";
+  const benchLegend = typeof p.benchLegend === "boolean" ? p.benchLegend : clearedChapters.includes("ch5b");
+
   const drillStars: Record<string, number> = {};
   if (p.drillStars && typeof p.drillStars === "object" && !Array.isArray(p.drillStars)) {
     for (const [id, stars] of Object.entries(p.drillStars as Record<string, unknown>)) {
@@ -183,14 +300,22 @@ export function migrateV1(raw: unknown): SaveV2 {
       }
     }
   }
-  const dailyRaw = p.daily && typeof p.daily === "object" && !Array.isArray(p.daily)
-    ? (p.daily as Record<string, unknown>)
-    : {};
+  const dailyRaw =
+    p.daily && typeof p.daily === "object" && !Array.isArray(p.daily)
+      ? (p.daily as Record<string, unknown>)
+      : {};
   const dStreak = nonNegInt(dailyRaw.streak);
+  const dFreezeCharges =
+    typeof dailyRaw.freezeCharges === "number" && Number.isFinite(dailyRaw.freezeCharges)
+      ? Math.max(0, Math.min(DAILY_FREEZE_MAX, Math.floor(dailyRaw.freezeCharges)))
+      : DAILY_FREEZE_MAX;
+  const dFreezeProgress = Math.min(DAILY_FREEZE_RECHARGE_CLEARS - 1, nonNegInt(dailyRaw.freezeProgress));
   const daily: DailyProgress = {
     lastDate: typeof dailyRaw.lastDate === "string" ? dailyRaw.lastDate.slice(0, 10) : "",
     streak: dStreak,
     bestStreak: Math.max(dStreak, nonNegInt(dailyRaw.bestStreak)),
+    freezeCharges: dFreezeCharges,
+    freezeProgress: dFreezeProgress,
   };
   const gauntletBest = nonNegInt(p.gauntletBest);
   const hasExplicitReduced = "reducedMotion" in p && typeof p.reducedMotion === "boolean";
@@ -202,18 +327,30 @@ export function migrateV1(raw: unknown): SaveV2 {
     version: 2,
     owned: safeOwned,
     equipped,
-    mods,
     reducedMotion,
     muted: typeof p.muted === "boolean" ? p.muted : false,
     wins,
     losses,
     streak,
+    lossStreak,
     bestStreak,
     beatenBots,
     p1Name: typeof p.p1Name === "string" ? cleanName(p.p1Name, "P1") : "P1",
     p2Name: typeof p.p2Name === "string" ? cleanName(p.p2Name, "P2") : "P2",
     prefs: sanitizePrefs(p.prefs),
-    penXp,
+    penPlayMs,
+    penBonusMs,
+    penArchetype,
+    story: { clearedChapters, currentChapter },
+    trophies,
+    bestTrophies,
+    colosseumRating,
+    bestColosseumRating,
+    claimedMilestones,
+    seasonId: curSeason,
+    luckyBoxes,
+    onlineQueuePref,
+    benchLegend,
     drillStars,
     daily,
     gauntletBest,
@@ -245,16 +382,141 @@ export function saveState(save: SaveV2): void {
   }
 }
 
-export function modsForSave(save: SaveV2, id: string): Mods {
-  const m = save.mods[id];
-  return m ? { ...m } : { ...EMPTY_MODS };
+export function playMsForPen(save: SaveV2, id: string): number {
+  return save.penPlayMs[id] ?? 0;
 }
 
-export function addPenXp(save: SaveV2, id: string, amount: number): SaveV2 {
-  if (!isValidPenId(id) || !Number.isFinite(amount) || amount <= 0) return save;
-  save.penXp[id] = (save.penXp[id] ?? 0) + Math.floor(amount);
+export function bonusMsForPen(save: SaveV2, id: string): number {
+  return save.penBonusMs?.[id] ?? 0;
+}
+
+export function totalMasteryMsForPen(save: SaveV2, id: string): number {
+  return playMsForPen(save, id) + bonusMsForPen(save, id);
+}
+
+export function levelForPen(save: SaveV2, id: string): PenLevel {
+  return levelForPlayMs(totalMasteryMsForPen(save, id));
+}
+
+export function archetypeForPen(save: SaveV2, id: string): PenArchetypeId {
+  const level = levelForPen(save, id);
+  if (level < 4) return "neutral";
+  const arch = save.penArchetype[id];
+  return isValidArchetypeId(arch) ? arch : "neutral";
+}
+
+export function setPenArchetype(save: SaveV2, id: string, arch: PenArchetypeId): SaveV2 {
+  if (!isValidPenId(id) || !isValidArchetypeId(arch)) return save;
+  save.penArchetype[id] = arch;
   saveState(save);
   return save;
+}
+
+/** Add verified anti-AFK active match play-time (`penPlayMs`) only. */
+export function addPenPlayMs(
+  save: SaveV2,
+  id: string,
+  ms: number,
+): { prevLevel: PenLevel; newLevel: PenLevel } {
+  const prevTotal = totalMasteryMsForPen(save, id);
+  const prevLevel = levelForPlayMs(prevTotal);
+  if (!isValidPenId(id) || !Number.isFinite(ms) || ms <= 0) {
+    return { prevLevel, newLevel: prevLevel };
+  }
+  const inc = Math.floor(ms);
+  save.penPlayMs[id] = playMsForPen(save, id) + inc;
+  saveState(save);
+  return { prevLevel, newLevel: levelForPlayMs(prevTotal + inc) };
+}
+
+/** Add non-active bonus mastery credit (`penBonusMs`), distinct from verified active play hours. */
+export function addPenBonusMs(
+  save: SaveV2,
+  id: string,
+  ms: number,
+): { prevLevel: PenLevel; newLevel: PenLevel } {
+  const prevTotal = totalMasteryMsForPen(save, id);
+  const prevLevel = levelForPlayMs(prevTotal);
+  if (!isValidPenId(id) || !Number.isFinite(ms) || ms <= 0) {
+    return { prevLevel, newLevel: prevLevel };
+  }
+  if (!save.penBonusMs) save.penBonusMs = {};
+  const inc = Math.floor(ms);
+  save.penBonusMs[id] = bonusMsForPen(save, id) + inc;
+  saveState(save);
+  return { prevLevel, newLevel: levelForPlayMs(prevTotal + inc) };
+}
+
+export function recordStoryClear(
+  save: SaveV2,
+  chapterId: string,
+  penUsedId: string,
+): {
+  firstClear: boolean;
+  unlockedPenId: string | null;
+  creditAddedMs: number;
+  prevLevel: PenLevel;
+  newLevel: PenLevel;
+  grantedLegend: boolean;
+} {
+  const chapter = storyChapterById(chapterId);
+  const prevLevel = levelForPen(save, penUsedId);
+  if (!chapter) {
+    return { firstClear: false, unlockedPenId: null, creditAddedMs: 0, prevLevel, newLevel: prevLevel, grantedLegend: false };
+  }
+  const firstClear = !save.story.clearedChapters.includes(chapter.id);
+  let unlockedPenId: string | null = null;
+  let creditAddedMs = 0;
+  let newLevel = prevLevel;
+  let grantedLegend = false;
+
+  if (firstClear) {
+    save.story.clearedChapters.push(chapter.id);
+    const idx = STORY_CHAPTERS.findIndex((c) => c.id === chapter.id);
+    if (idx >= 0) {
+      save.story.currentChapter = Math.min(STORY_CHAPTERS.length - 1, Math.max(save.story.currentChapter, idx + 1));
+    }
+    if (!save.owned.includes(chapter.rewardPenId)) {
+      save.owned.push(chapter.rewardPenId);
+      unlockedPenId = chapter.rewardPenId;
+    }
+    if (chapter.grantsLegend && !save.benchLegend) {
+      save.benchLegend = true;
+      grantedLegend = true;
+    }
+    creditAddedMs = STORY_FIRST_CLEAR_CREDIT_MS;
+    const lvRes = addPenBonusMs(save, penUsedId, STORY_FIRST_CLEAR_CREDIT_MS);
+    newLevel = lvRes.newLevel;
+  }
+  saveState(save);
+  return { firstClear, unlockedPenId, creditAddedMs, prevLevel, newLevel, grantedLegend };
+}
+
+/**
+ * Resolve Story Mode progression & trophies safely:
+ * - Only first-time chapter clears grant one-time Bench Road trophies.
+ * - Story replays (win or loss) and Story losses never alter Bench Road trophies.
+ */
+export function recordStoryMatchOutcome(
+  save: SaveV2,
+  chapterId: string,
+  penUsedId: string,
+  won: boolean,
+  isoDate: string,
+): {
+  storyRes: ReturnType<typeof recordStoryClear> | null;
+  trophyRes: ReturnType<typeof recordTrophyResult> | null;
+  wasReplay: boolean;
+} {
+  const alreadyCleared = save.story.clearedChapters.includes(chapterId);
+  if (!won) {
+    return { storyRes: null, trophyRes: null, wasReplay: alreadyCleared };
+  }
+  const storyRes = recordStoryClear(save, chapterId, penUsedId);
+  const trophyRes = storyRes.firstClear
+    ? recordTrophyResult(save, true, penUsedId, isoDate)
+    : null;
+  return { storyRes, trophyRes, wasReplay: !storyRes.firstClear };
 }
 
 export function totalDrillStars(save: SaveV2): number {
@@ -272,14 +534,37 @@ export function recordDrillStars(save: SaveV2, drillId: string, stars: 1 | 2 | 3
   return save;
 }
 
-export function effectiveDailyStreak(save: SaveV2, todayIso: string): number {
-  if (!save.daily.lastDate || save.daily.streak <= 0) return 0;
-  if (save.daily.lastDate === todayIso) return save.daily.streak;
+export function dailyStreakStatus(
+  save: SaveV2,
+  todayIso: string,
+): { streak: number; graceActive: boolean; freezeCharges: number } {
+  const freezeCharges =
+    typeof save.daily.freezeCharges === "number" && Number.isFinite(save.daily.freezeCharges)
+      ? Math.max(0, Math.min(DAILY_FREEZE_MAX, Math.floor(save.daily.freezeCharges)))
+      : DAILY_FREEZE_MAX;
+  if (!save.daily.lastDate || save.daily.streak <= 0) {
+    return { streak: 0, graceActive: false, freezeCharges };
+  }
+  if (save.daily.lastDate === todayIso) {
+    return { streak: save.daily.streak, graceActive: false, freezeCharges };
+  }
   const prevMs = Date.parse(`${save.daily.lastDate}T00:00:00Z`);
   const curMs = Date.parse(`${todayIso}T00:00:00Z`);
-  if (!Number.isFinite(prevMs) || !Number.isFinite(curMs)) return 0;
+  if (!Number.isFinite(prevMs) || !Number.isFinite(curMs)) {
+    return { streak: 0, graceActive: false, freezeCharges };
+  }
   const diff = curMs - prevMs;
-  return diff === 0 || diff === 86_400_000 ? save.daily.streak : 0;
+  if (diff === 0 || diff === 86_400_000) {
+    return { streak: save.daily.streak, graceActive: false, freezeCharges };
+  }
+  if (diff === 2 * 86_400_000 && freezeCharges >= 1) {
+    return { streak: save.daily.streak, graceActive: true, freezeCharges };
+  }
+  return { streak: 0, graceActive: false, freezeCharges };
+}
+
+export function effectiveDailyStreak(save: SaveV2, todayIso: string): number {
+  return dailyStreakStatus(save, todayIso).streak;
 }
 
 export function recordDailyClear(save: SaveV2, isoDate: string): SaveV2 {
@@ -287,8 +572,37 @@ export function recordDailyClear(save: SaveV2, isoDate: string): SaveV2 {
   const prevMs = save.daily.lastDate ? Date.parse(`${save.daily.lastDate}T00:00:00Z`) : Number.NaN;
   const curMs = Date.parse(`${isoDate}T00:00:00Z`);
   if (Number.isFinite(prevMs) && Number.isFinite(curMs) && curMs < prevMs) return save;
-  const isConsecutive = Number.isFinite(prevMs) && Number.isFinite(curMs) && curMs - prevMs === 86_400_000;
-  save.daily.streak = isConsecutive ? save.daily.streak + 1 : 1;
+  let freezeCharges =
+    typeof save.daily.freezeCharges === "number" && Number.isFinite(save.daily.freezeCharges)
+      ? Math.max(0, Math.min(DAILY_FREEZE_MAX, Math.floor(save.daily.freezeCharges)))
+      : DAILY_FREEZE_MAX;
+  let freezeProgress = Math.max(0, Math.floor(save.daily.freezeProgress ?? 0));
+  const diff = Number.isFinite(prevMs) && Number.isFinite(curMs) ? curMs - prevMs : Number.NaN;
+
+  if (diff === 86_400_000) {
+    save.daily.streak += 1;
+    if (freezeCharges < DAILY_FREEZE_MAX) {
+      freezeProgress += 1;
+      if (freezeProgress >= DAILY_FREEZE_RECHARGE_CLEARS) {
+        freezeCharges = DAILY_FREEZE_MAX;
+        freezeProgress = 0;
+      }
+    }
+  } else if (diff === 2 * 86_400_000 && freezeCharges >= 1) {
+    // Forgiving 1-day freeze grace catch-up: consume 1 freeze and keep climbing.
+    save.daily.streak = Math.max(1, save.daily.streak + 1);
+    freezeCharges -= 1;
+    freezeProgress = 0;
+  } else if (diff === 2 * 86_400_000) {
+    save.daily.streak = 1;
+    freezeProgress = 0;
+  } else {
+    save.daily.streak = 1;
+    freezeCharges = DAILY_FREEZE_MAX;
+    freezeProgress = 0;
+  }
+  save.daily.freezeCharges = freezeCharges;
+  save.daily.freezeProgress = freezeProgress;
   if (save.daily.streak > save.daily.bestStreak) save.daily.bestStreak = save.daily.streak;
   save.daily.lastDate = isoDate;
   saveState(save);
@@ -302,4 +616,122 @@ export function recordGauntletWave(save: SaveV2, wave: number): SaveV2 {
   }
   saveState(save);
   return save;
+}
+
+export function awardDailyLuckyBox(save: SaveV2, isoDate: string): boolean {
+  if (save.luckyBoxes.date !== isoDate) {
+    save.luckyBoxes.date = isoDate;
+    save.luckyBoxes.openedToday = 0;
+  }
+  if (save.luckyBoxes.openedToday + save.luckyBoxes.pending >= DAILY_LUCKY_BOX_CAP) {
+    return false;
+  }
+  save.luckyBoxes.pending += 1;
+  saveState(save);
+  return true;
+}
+
+export function formatTrophyMilestones(unlockedMilestones: readonly string[]): string {
+  if (unlockedMilestones.length === 0) return "";
+  return `Milestone${unlockedMilestones.length > 1 ? "s" : ""}: ${unlockedMilestones.join(", ")}`;
+}
+
+export function recordTrophyResult(
+  save: SaveV2,
+  won: boolean,
+  penUsedId: string,
+  isoDate: string,
+): {
+  delta: number;
+  nextTrophies: number;
+  colosseumRating: number;
+  gateHeld: boolean;
+  lossShielded: boolean;
+  newArenaName: string | null;
+  unlockedMilestones: string[];
+  boxAwarded: boolean;
+} {
+  let delta = 0;
+  let gateHeld = false;
+  let lossShielded = false;
+  let newArenaName: string | null = null;
+
+  if (save.trophies >= COLOSSEUM_THRESHOLD) {
+    // Permanent Trophy Road stays locked at 1000 🏆; seasonal Colosseum Rating moves independently.
+    save.trophies = COLOSSEUM_THRESHOLD;
+    const prevCr = save.colosseumRating ?? 0;
+    const rawDelta = won ? 24 : -25;
+    const nextCr = Math.max(0, prevCr + rawDelta);
+    save.colosseumRating = nextCr;
+    delta = nextCr - prevCr;
+    gateHeld = !won && prevCr + rawDelta < 0;
+  } else {
+    const res = applyTrophyDelta(save.trophies, won);
+    if (res.next > COLOSSEUM_THRESHOLD) {
+      save.trophies = COLOSSEUM_THRESHOLD;
+      save.colosseumRating = (save.colosseumRating ?? 0) + (res.next - COLOSSEUM_THRESHOLD);
+    } else {
+      save.trophies = res.next;
+    }
+    delta = res.delta;
+    gateHeld = res.gateHeld;
+    lossShielded = res.lossShielded;
+    newArenaName = res.nextArena.tier > res.prevArena.tier ? res.nextArena.name : null;
+  }
+
+  if (save.trophies > save.bestTrophies) save.bestTrophies = save.trophies;
+  if ((save.colosseumRating ?? 0) > (save.bestColosseumRating ?? 0)) {
+    save.bestColosseumRating = save.colosseumRating;
+  }
+
+  const unlockedMilestones: string[] = [];
+  for (const m of ROAD_MILESTONES) {
+    if (save.trophies >= m.trophies && !save.claimedMilestones.includes(m.id)) {
+      save.claimedMilestones.push(m.id);
+      unlockedMilestones.push(m.label);
+      if (m.rewardPenId && !save.owned.includes(m.rewardPenId)) {
+        save.owned.push(m.rewardPenId);
+      }
+      if (m.creditMs) {
+        addPenBonusMs(save, penUsedId, m.creditMs);
+      }
+      if (m.grantsLegend) {
+        save.benchLegend = true;
+      }
+    }
+  }
+  const boxAwarded = won ? awardDailyLuckyBox(save, isoDate) : false;
+  saveState(save);
+  return {
+    delta,
+    nextTrophies: save.trophies,
+    colosseumRating: save.colosseumRating ?? 0,
+    gateHeld,
+    lossShielded,
+    newArenaName,
+    unlockedMilestones,
+    boxAwarded,
+  };
+}
+
+export function claimLuckyBoxReward(
+  save: SaveV2,
+  penUsedId: string,
+  reward: LuckyBoxReward,
+  isoDate: string,
+): { prevLevel: PenLevel; newLevel: PenLevel } {
+  if (save.luckyBoxes.date !== isoDate) {
+    save.luckyBoxes.date = isoDate;
+    save.luckyBoxes.openedToday = 0;
+  }
+  if (save.luckyBoxes.pending > 0) {
+    save.luckyBoxes.pending -= 1;
+    save.luckyBoxes.openedToday = Math.min(DAILY_LUCKY_BOX_CAP, save.luckyBoxes.openedToday + 1);
+  }
+  if (reward.unlockedPenId && !save.owned.includes(reward.unlockedPenId)) {
+    save.owned.push(reward.unlockedPenId);
+  }
+  const lv = addPenBonusMs(save, penUsedId, reward.creditMs);
+  saveState(save);
+  return lv;
 }

@@ -1,12 +1,24 @@
 {
   "name": "Last Bench — 2000s School Pen Fight",
   "short_name": "Last Bench",
-  "description": "2000s Indian school desk pen fight. Aim to 0.25°, pull anywhere to flick, and knock theirs to the floor.",
+  "description": "Pure pens, earned physics mastery levels, Story Mode, Bench Road Trophy Ladder, and Common Ground duels.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0c1612",
   "theme_color": "#1c3a2e",
   "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
     {
       "src": "/favicon.svg",
       "sizes": "any",

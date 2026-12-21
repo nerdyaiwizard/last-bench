@@ -1,5 +1,5 @@
-const CACHE_NAME = "last-bench-cache-v2";
-const SHELL_URLS = ["/", "/index.html", "/favicon.svg", "/manifest.webmanifest"];
+const CACHE_NAME = "last-bench-cache-v3";
+const SHELL_URLS = ["/", "/index.html", "/favicon.svg", "/manifest.webmanifest", "/icon-192.png", "/apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -7,15 +7,10 @@ import { powerFromPull, pullFromPointer } from "../src/input/feel.ts";
 import { powerNotch } from "../src/input/keys.ts";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
 import { fire, startMatch, stepMatch } from "../src/match/match.ts";
-import { applyMods, EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById, resolvePenSpec } from "../src/pens/roster.ts";
 import { rayToDeskDist, segmentIntersectsDesk, TEAK } from "../src/physics/edge.ts";
 import { clamp, v, wrapDeg } from "../src/physics/vec2.ts";
-import {
-  applyShot,
-  makeWorld,
-  separatePensForPlacement,
-  stepWorld,
-} from "../src/physics/world.ts";
+import { applyShot, makeWorld, separatePensForPlacement, stepWorld } from "../src/physics/world.ts";
 import { layoutCam, toScreen, toWorld } from "../src/render/draw.ts";
 import { loadBox, saveBox } from "../src/storage/box.ts";
 
@@ -50,7 +45,7 @@ describe("regression guards", () => {
   });
 
   it("collide preserves heavy clack and gel ink stains instead of overwriting with j=0", () => {
-    const w = makeWorld(penById("gel"), penById("metal"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("gel"), penById("metal"));
     w.pens[0].pos = v(40, 26);
     w.pens[0].angle = 0;
     w.pens[1].pos = v(60, 26);
@@ -75,7 +70,7 @@ describe("regression guards", () => {
   });
 
   it("separatePensForPlacement never displaces the opponent pen", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     w.pens[0].pos = v(48, 26);
     w.pens[1].pos = v(52, 26);
     const before = { ...w.pens[1].pos };
@@ -113,22 +108,16 @@ describe("regression guards", () => {
     expect(next.phase).toBe("slowmo");
   });
 
-  it("applyMods applies doubleCap, rubber, and extraRefill", () => {
+  it("resolvePenSpec applies pure level scaling without mutating ROSTER", () => {
     const base = penById("045");
-    const modded = applyMods(base, {
-      tape: 2,
-      doubleCap: true,
-      coin: false,
-      rubber: true,
-      extraRefill: true,
-    });
-    expect(modded.mass).toBeGreaterThan(base.mass + 4);
-    expect(modded.length).toBeGreaterThan(base.length);
-    expect(modded.friction).toBeGreaterThan(base.friction + 0.1);
+    const origMass = base.mass;
+    const tuned = resolvePenSpec(base, 5, "anchor");
+    expect(tuned.mass).toBeGreaterThan(base.mass);
+    expect(base.mass).toBe(origMass);
   });
 
   it("smart bots adapt power to distance while Golu stays full power", () => {
-    const w = makeWorld(penById("045"), penById("gripper"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("gripper"));
     w.pens[0].pos = v(60, 26);
     w.pens[1].pos = v(76, 26);
     const golu = botShot(BOTS.find((b) => b.id === "golu")!, w.pens[1], w.pens[0], w);
@@ -138,7 +127,7 @@ describe("regression guards", () => {
     expect(pinky.power).toBeGreaterThan(0.2);
   });
 
-  it("loadBox sanitizes corrupted localStorage safely", () => {
+  it("loadBox sanitizes corrupted localStorage safely and drops legacy mods", () => {
     const prevStorage = globalThis.localStorage;
     const store = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", {
@@ -163,8 +152,7 @@ describe("regression guards", () => {
       const box = loadBox();
       expect(box.owned.length).toBeGreaterThan(0);
       expect(box.owned).toContain(box.equipped);
-      expect(box.mods["045"]?.tape).toBe(3);
-      expect(box.mods["045"]?.doubleCap).toBe(false);
+      expect("mods" in box).toBe(false);
       expect(box.reducedMotion).toBe(false);
       expect(box.muted).toBe(false);
       saveBox(box);
@@ -177,11 +165,11 @@ describe("regression guards", () => {
     }
   });
 
-  it("Hex Pencil snaps on a vicious hit into a shorter stub with a flying shard", () => {
+  it("Hex Pencil snaps at Lv.1 (before Splinter Guard unlocks) into a shorter stub with a flying shard", () => {
     const baseHex = penById("hex");
     const origLen = baseHex.length;
     const origMass = baseHex.mass;
-    const w = makeWorld(penById("metal"), baseHex, EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("metal"), baseHex, TEAK, 1, 1);
     w.pens[0].pos = v(40, 26);
     w.pens[0].angle = 0;
     w.pens[1].pos = v(58, 26);
@@ -203,13 +191,12 @@ describe("regression guards", () => {
     expect(w.pens[1].spec.length).toBeLessThan(origLen);
     expect(w.pens[1].spec.mass).toBeLessThan(origMass);
     expect(w.shards.length).toBe(1);
-    // ROSTER entry must remain unmutated.
     expect(penById("hex").length).toBe(origLen);
     expect(penById("hex").mass).toBe(origMass);
   });
 
   it("Hex Pencil does not snap on a soft tap or when hexSnap rule is off", () => {
-    const wSoft = makeWorld(penById("stick10"), penById("hex"), EMPTY_MODS, EMPTY_MODS);
+    const wSoft = makeWorld(penById("stick10"), penById("hex"), TEAK, 1, 1);
     wSoft.pens[0].pos = v(40, 26);
     wSoft.pens[1].pos = v(58, 26);
     applyShot(
@@ -227,7 +214,7 @@ describe("regression guards", () => {
     expect(snapsSoft).toBe(0);
     expect(wSoft.pens[1].snapped).toBeUndefined();
 
-    const wOff = makeWorld(penById("metal"), penById("hex"), EMPTY_MODS, EMPTY_MODS);
+    const wOff = makeWorld(penById("metal"), penById("hex"), TEAK, 1, 1);
     wOff.pens[0].pos = v(40, 26);
     wOff.pens[1].pos = v(58, 26);
     applyShot(
@@ -257,10 +244,7 @@ describe("regression guards", () => {
       currentTime = 0;
       destination = {};
       createBuffer(_ch: number, len: number, sr: number) {
-        return {
-          sampleRate: sr,
-          getChannelData: () => new Float32Array(len),
-        };
+        return { sampleRate: sr, getChannelData: () => new Float32Array(len) };
       }
       createBufferSource() {
         bufferSources += 1;
@@ -273,14 +257,13 @@ describe("regression guards", () => {
           Q: noopParam(),
           connect: () => {},
         };
-        const proxy = new Proxy(f, {
+        return new Proxy(f, {
           set(target, prop, val) {
             if (prop === "type") filters.push(String(val));
             (target as Record<string | symbol, unknown>)[prop] = val;
             return true;
           },
         });
-        return proxy;
       }
       createOscillator() {
         return { type: "sine", frequency: noopParam(), connect: () => {}, start: () => {}, stop: () => {} };
@@ -307,8 +290,8 @@ describe("regression guards", () => {
 
   it("heavy clack and snap spawn sparks/rings and trigger shake & micro-hitstop (honoring reducedMotion)", () => {
     const m = startMatch(
-      { spec: penById("metal"), mods: EMPTY_MODS, name: "P1", human: true },
-      { spec: penById("hex"), mods: EMPTY_MODS, name: "P2", human: true },
+      { spec: penById("metal"), level: 1, archetype: "neutral", name: "P1", human: true },
+      { spec: penById("hex"), level: 1, archetype: "neutral", name: "P2", human: true },
       { ...DEFAULT_RULES, hexSnap: true, openingCap: false },
       false,
       true,
@@ -332,10 +315,9 @@ describe("regression guards", () => {
     expect(m.world.sparks.length).toBeGreaterThan(0);
     expect(m.world.rings.length).toBeGreaterThan(0);
 
-    // Under reducedMotion, snap still happens without freeze or shake
     const rm = startMatch(
-      { spec: penById("metal"), mods: EMPTY_MODS, name: "P1", human: true },
-      { spec: penById("hex"), mods: EMPTY_MODS, name: "P2", human: true },
+      { spec: penById("metal"), level: 1, archetype: "neutral", name: "P1", human: true },
+      { spec: penById("hex"), level: 1, archetype: "neutral", name: "P2", human: true },
       { ...DEFAULT_RULES, hexSnap: true, openingCap: false },
       true,
       true,

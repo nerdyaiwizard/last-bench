@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { InputController } from "../src/input/controller.ts";
 import { TEAK } from "../src/physics/edge.ts";
 import { v } from "../src/physics/vec2.ts";
-import { EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById } from "../src/pens/roster.ts";
 import { makeWorld } from "../src/physics/world.ts";
 import { layoutCam, pickOrientation, toScreen, toWorld } from "../src/render/camera.ts";
 
@@ -43,7 +43,7 @@ describe("camera portrait, landscape, tabletop & round-trip", () => {
 
 describe("InputController pull-anywhere, cancel deadzone, rotate handle, and pointer safety", () => {
   function setup() {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     const ctrl = new InputController();
     let placed: { x: number; y: number } | null = null;
     let yawed: number | null = null;
@@ -74,10 +74,9 @@ describe("InputController pull-anywhere, cancel deadzone, rotate handle, and poi
 
   it("allows pulling anywhere on empty space near left lip to reach 100% power", () => {
     const { w, ctrl, baseCtx, getFired } = setup();
-    w.pens[0].pos = v(8, 26); // right against left lip!
+    w.pens[0].pos = v(8, 26);
     const ctx = baseCtx();
 
-    // Touch down far right on empty desk, pull 26cm to the left -> fires rightward at full power!
     ctrl.pointerDown({ pointerId: 1, button: 0, pointerType: "touch", world: v(65, 35), client: v(500, 400), nowMs: 0 }, ctx);
     ctrl.pointerMove({ pointerId: 1, pointerType: "touch", world: v(39, 35), client: v(320, 400), nowMs: 40 }, ctx);
     expect(ctrl.aim).not.toBeNull();
@@ -94,10 +93,8 @@ describe("InputController pull-anywhere, cancel deadzone, rotate handle, and poi
     const ctx = baseCtx();
 
     ctrl.pointerDown({ pointerId: 2, button: 0, pointerType: "touch", world: v(55, 26), client: v(400, 300), nowMs: 0 }, ctx);
-    // Pull out 15cm
     ctrl.pointerMove({ pointerId: 2, pointerType: "touch", world: v(40, 26), client: v(280, 300), nowMs: 30 }, ctx);
     expect(ctrl.cancelActive).toBe(false);
-    // Drag back inside 2cm deadzone
     ctrl.pointerMove({ pointerId: 2, pointerType: "touch", world: v(54.2, 26), client: v(394, 300), nowMs: 60 }, ctx);
     expect(ctrl.cancelActive).toBe(true);
 
@@ -124,7 +121,6 @@ describe("InputController pull-anywhere, cancel deadzone, rotate handle, and poi
     const ctx = baseCtx();
     ctrl.setAim({ aimDeg: 14.5, power: 0.6, contactT: 0.5 });
 
-    // Grab barrel 6cm left of COM (pen COM at 22,26), drag (+2, -8) -> COM moves to (24, 18)
     ctrl.pointerDown({ pointerId: 5, button: 0, pointerType: "mouse", world: v(16, 26), client: v(160, 300), nowMs: 0 }, ctx);
     ctrl.pointerMove({ pointerId: 5, pointerType: "mouse", world: v(18, 18), client: v(180, 220), nowMs: 20 }, ctx);
     expect(getPlaced()).toEqual(v(24, 18));
@@ -134,7 +130,6 @@ describe("InputController pull-anywhere, cancel deadzone, rotate handle, and poi
   it("grabbing the rotate handle rotates pen yaw smoothly", () => {
     const { ctrl, baseCtx, getYawed } = setup();
     const ctx = baseCtx();
-    // Pen 0 at (22,26), angle 0 -> clip end is around (28.55, 26); handle sits slightly past clip (~30.35, 26)
     ctrl.pointerDown({ pointerId: 6, button: 0, pointerType: "touch", world: v(30.3, 26), client: v(300, 300), nowMs: 0 }, ctx);
     ctrl.pointerMove({ pointerId: 6, pointerType: "touch", world: v(22, 34), client: v(220, 380), nowMs: 20 }, ctx);
     expect(getYawed()).toBeCloseTo(90, 0);

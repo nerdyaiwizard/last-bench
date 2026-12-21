@@ -1,0 +1,14 @@
+{
+  "appId": "com.lastbench.penfight",
+  "appName": "Last Bench",
+  "webDir": "dist",
+  "backgroundColor": "#0c1612",
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "scrollEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

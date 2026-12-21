@@ -2,8 +2,7 @@ import type { ArenaId } from "../desks/arenas.ts";
 import type { ShotCommand } from "../input/command.ts";
 import type { Fighter } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
-import type { Mods } from "../pens/roster.ts";
-import { EMPTY_MODS, penById } from "../pens/roster.ts";
+import { penById, type PenArchetypeId, type PenLevel } from "../pens/roster.ts";
 import { rayToDeskDist } from "../physics/edge.ts";
 import { simulatePreview } from "../physics/preview.ts";
 import { clamp, degToRad, radToDeg, v, wrapDeg } from "../physics/vec2.ts";
@@ -17,7 +16,8 @@ export interface BotDef {
   blurb: string;
   penId: string;
   arenaId: ArenaId;
-  mods: Mods;
+  level: PenLevel;
+  archetype: PenArchetypeId;
   power: number;
   contactT: number;
   scatter: number;
@@ -31,7 +31,8 @@ export const BOTS: BotDef[] = [
     blurb: "Full power. Every time. The teak has heard him coming.",
     penId: "stick10",
     arenaId: "teak",
-    mods: EMPTY_MODS,
+    level: 1,
+    archetype: "neutral",
     power: 0.92,
     contactT: 0.5,
     scatter: 8,
@@ -43,7 +44,8 @@ export const BOTS: BotDef[] = [
     blurb: "Tiny precise dinks. She plays the lip, not the hit.",
     penId: "gel",
     arenaId: "library",
-    mods: EMPTY_MODS,
+    level: 2,
+    archetype: "neutral",
     power: 0.32,
     contactT: 0.18,
     scatter: 1.2,
@@ -52,10 +54,11 @@ export const BOTS: BotDef[] = [
   {
     id: "bunty",
     name: "Bunty",
-    blurb: "Tape monster. Inspect him. He will not care.",
+    blurb: "Stock Trimax tank. Banks off the steel scale without blinking.",
     penId: "trimax",
     arenaId: "exam",
-    mods: { tape: 3, doubleCap: true, coin: false, rubber: false, extraRefill: false },
+    level: 2,
+    archetype: "neutral",
     power: 0.7,
     contactT: 0.82,
     scatter: 5,
@@ -64,10 +67,11 @@ export const BOTS: BotDef[] = [
   {
     id: "monitor",
     name: "Monitor",
-    blurb: "Plays legal. Reports a coin. Aims like homework.",
+    blurb: "Plays by the book. Calls out steel pens. Aims like homework.",
     penId: "gripper",
     arenaId: "lab",
-    mods: EMPTY_MODS,
+    level: 3,
+    archetype: "neutral",
     power: 0.48,
     contactT: 0.5,
     scatter: 2,
@@ -79,18 +83,35 @@ export const BOTS: BotDef[] = [
     blurb: "Steel clone. The no-metal rule is mysteriously off.",
     penId: "metal",
     arenaId: "monsoon",
-    mods: EMPTY_MODS,
+    level: 3,
+    archetype: "neutral",
     power: 0.58,
     contactT: 0.62,
     scatter: 4,
     aimOffset: -3,
   },
+  {
+    id: "aarav",
+    name: "Head Boy Aarav",
+    blurb: "Brass-nib Hero Fountain anchored for the Monsoon finale.",
+    penId: "hero",
+    arenaId: "monsoon",
+    level: 4,
+    archetype: "anchor",
+    power: 0.64,
+    contactT: 0.56,
+    scatter: 1.8,
+    aimOffset: 0,
+  },
 ];
 
-export function botFighter(def: BotDef): Fighter {
+export const LADDER_BOT_IDS = ["golu", "pinky", "bunty", "monitor", "nephew", "aarav"] as const;
+
+export function botFighter(def: BotDef, overrideLevel?: PenLevel, overrideArch?: PenArchetypeId): Fighter {
   return {
     spec: penById(def.penId),
-    mods: def.mods,
+    level: overrideLevel ?? def.level,
+    archetype: overrideArch ?? def.archetype,
     name: def.name,
     human: false,
     botId: def.id,
@@ -117,7 +138,7 @@ export function botShot(
     const safeX = Math.min(world.desk.w * 0.72, Math.max(world.desk.w * 0.62, me.pos.x - 6));
     const safeY = me.pos.y + (world.desk.d * 0.5 - me.pos.y) * 0.45;
     place = clampToHalf(v(safeX, safeY), me.id, world.desk, margin);
-  } else if (def.id === "nephew") {
+  } else if (def.id === "nephew" || def.id === "aarav") {
     const bullyX = Math.max(world.desk.w * 0.58, me.pos.x - 5);
     const bullyY = me.pos.y + (them.pos.y - me.pos.y) * 0.35;
     place = clampToHalf(v(bullyX, bullyY), me.id, world.desk, margin);
@@ -155,7 +176,6 @@ export function botShot(
   const basePower = clamp(def.power * 0.35 + smartPower * 0.65, 0.22, 0.95);
   const yawDeg = wrapDeg(radToDeg(me.angle));
 
-  // Score candidate powers & angles with headless preview sim so smart bots steer around obstacles and avoid self-KOs.
   const powerOpts = [basePower, basePower * 0.78, Math.min(0.92, basePower * 1.12), 0.28];
   const angleOffsets = world.obstacles.length > 0 ? [0, -14, 14, -26, 26] : [0];
   let bestCmd: ShotCommand = { place, yawDeg, contactT: def.contactT, aimDeg, power: basePower };

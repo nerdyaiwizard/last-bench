@@ -1,23 +1,24 @@
 import { expect, test } from "@playwright/test";
 import { getHudText, observeCanvasHud, trackErrors, waitFrames } from "./helpers.ts";
 
-test.describe("Menu and Geometry Box setup", () => {
-  test("loads menu cleanly with all 3 modes and keyboard accessibility", async ({ page }) => {
+test.describe("Menu and Geometry Box setup (v3)", () => {
+  test("loads menu cleanly with Story, Bench Road, Battleground queues, and keyboard accessibility", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.goto("/");
 
     await expect(page.getByRole("heading", { name: "LAST BENCH" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Story Mode/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Bench Road & Milestones" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Practice desk" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Pass & Play" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Vs last bench" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Ladder (Real Pen)" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Common Ground (Lv.3 Equal)" })).toBeVisible();
 
-    // Tab navigation must NOT be blocked by SCROLL_KEYS on menu
+    // Verify Tab focus moves cleanly through interactive controls
     await page.keyboard.press("Tab");
-    await expect(page.getByRole("button", { name: "Practice desk" })).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(page.getByRole("button", { name: "Pass & Play" })).toBeFocused();
-
-    // Enter activates focused button cleanly
+    await expect(page.getByRole("button", { name: "Bench Road & Milestones" })).toBeFocused();
+    await page.getByRole("button", { name: "Pass & Play" }).focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: "Geometry box" })).toBeVisible();
     tracker.assertClean();
@@ -35,52 +36,49 @@ test.describe("Menu and Geometry Box setup", () => {
     tracker.assertClean();
   });
 
-  test("Vs last bench shows Owned vs disabled Win It badges and preserves edits on pen switch", async ({ page }) => {
+  test("Vs last bench removes all bolt-on accessories and shows Mastery + Signature Ability", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.goto("/");
     await page.getByRole("button", { name: "Vs last bench" }).click();
 
+    // All legacy accessories and original-only rule must be completely removed
+    await expect(page.locator("#tape")).toHaveCount(0);
+    await expect(page.locator("#cap")).toHaveCount(0);
+    await expect(page.locator("#coin")).toHaveCount(0);
+    await expect(page.locator("#rubber")).toHaveCount(0);
+    await expect(page.locator("#refill")).toHaveCount(0);
+    await expect(page.locator("#original")).toHaveCount(0);
+
+    // Locked vs owned badges
     await expect(page.getByRole("button", { name: /Gripper/i })).toBeDisabled();
     await expect(page.getByRole("button", { name: /Gel Add/i })).toBeDisabled();
     await expect(page.getByRole("button", { name: /Steel Clone/i })).toBeDisabled();
     await expect(page.getByRole("button", { name: /Stick 10/i })).toBeEnabled();
 
-    // Modify Jugaad mods, house rules, and bot selector
-    await page.locator("#tape").fill("3");
-    await page.locator("#tape").dispatchEvent("input");
-    await expect(page.getByText("Tape (3)")).toBeVisible();
-    await page.locator("#cap").check();
-    await page.locator("#rubber").check();
-    await page.locator("#refill").check();
+    // Selected pen mastery & ability card shown; archetype picker disabled before Lv.4
+    await expect(page.getByText(/Sweet-Spot Knock/i)).toBeVisible();
+    await expect(page.locator("#archetype")).toBeDisabled();
+
+    // Modify rules & rival and verify persistence across pen switch & reload
     await page.locator("#keeps").check();
     await page.locator("#hexsnap").uncheck();
     await page.locator("#motion").check();
     await page.locator("#bot").selectOption("pinky");
 
-    // Switch equipped pen — all edits must persist!
     await page.getByRole("button", { name: /Stick 10/i }).click();
+    await expect(page.getByText(/Skip-Skid/i)).toBeVisible();
     await expect(page.locator("#keeps")).toBeChecked();
     await expect(page.locator("#hexsnap")).not.toBeChecked();
     await expect(page.locator("#motion")).toBeChecked();
     await expect(page.locator("#bot")).toHaveValue("pinky");
 
-    // Switch back to 045 Classic — its saved Jugaad mods must persist!
-    await page.getByRole("button", { name: /045 Classic/i }).click();
-    await expect(page.getByText("Tape (3)")).toBeVisible();
-    await expect(page.locator("#cap")).toBeChecked();
-    await expect(page.locator("#rubber")).toBeChecked();
-    await expect(page.locator("#refill")).toBeChecked();
-
-    // Reload and verify localStorage persistence for mods + reducedMotion
     await page.reload();
     await page.getByRole("button", { name: "Vs last bench" }).click();
-    await expect(page.getByText("Tape (3)")).toBeVisible();
-    await expect(page.locator("#cap")).toBeChecked();
     await expect(page.locator("#motion")).toBeChecked();
     tracker.assertClean();
   });
 
-  test("Pass & Play unlocks all pens and offers Player 2 pen selector", async ({ page }) => {
+  test("Pass & Play unlocks all pens and Common Ground normalizes to Lv.3 Neutral", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.goto("/");
     await page.getByRole("button", { name: "Pass & Play" }).click();
@@ -90,9 +88,13 @@ test.describe("Menu and Geometry Box setup", () => {
     await page.locator("#p2pen").selectOption("metal");
     await expect(page.locator("#p2pen")).toHaveValue("metal");
 
-    // Escape returns cleanly to corridor menu
     await page.keyboard.press("Escape");
     await expect(page.getByRole("heading", { name: "LAST BENCH" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Practice Common Ground vs Bot" }).click();
+    await expect(page.getByText(/Equal skill cap/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Hero Fountain/i })).toBeEnabled();
+    await expect(page.locator("#archetype")).toBeDisabled();
     tracker.assertClean();
   });
 
@@ -110,7 +112,7 @@ test.describe("Menu and Geometry Box setup", () => {
     tracker.assertClean();
   });
 
-  test("recovers gracefully from corrupt localStorage and unknown equipped pen", async ({ page }) => {
+  test("recovers gracefully from corrupt legacy localStorage with mods & unknown pen", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.addInitScript(() => {
       localStorage.setItem(
@@ -143,8 +145,6 @@ test.describe("Menu and Geometry Box setup", () => {
 
     const bot = page.locator("#bot");
     await bot.focus();
-    // On macOS, ArrowDown on a closed <select> opens the native menu instead of changing value directly.
-    // Assert directly that our keydown handler does NOT call preventDefault() on form controls.
     const arrowPrevented = await bot.evaluate((el) => {
       const ev = new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true });
       el.dispatchEvent(ev);
@@ -170,15 +170,15 @@ test.describe("Menu and Geometry Box setup", () => {
     tracker.assertClean();
   });
 
-  test("Bench ladder selects rival and Menu renders persisted stats", async ({ page }) => {
+  test("Bench ladder shows 6 rivals including Head Boy Aarav and Menu renders stats", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.addInitScript(() => {
       localStorage.setItem(
-        "last-bench-geometry-box-v1",
+        "last-bench-geometry-box-v2",
         JSON.stringify({
+          version: 2,
           owned: ["stick10", "hex", "045"],
           equipped: "045",
-          mods: {},
           reducedMotion: false,
           muted: false,
           wins: 4,
@@ -188,33 +188,36 @@ test.describe("Menu and Geometry Box setup", () => {
           beatenBots: ["golu"],
           p1Name: "Raju",
           p2Name: "Bunty",
+          trophies: 120,
+          penPlayMs: { "045": 21_600_000 }, // 6h -> Lv.4 unlocks archetype picker
         }),
       );
     });
     await page.goto("/");
     await expect(page.getByText("4–1")).toBeVisible();
-    await expect(page.getByText("1/5")).toBeVisible();
+    await expect(page.getByText("120", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Vs last bench" }).click();
-    await expect(page.getByRole("heading", { name: "Bench ladder (1/5)" })).toBeVisible();
-    await page.getByRole("button", { name: /4\. Monitor/i }).click();
-    await expect(page.locator("#bot")).toHaveValue("monitor");
+    await expect(page.getByRole("heading", { name: "Bench ladder (1/6)" })).toBeVisible();
+    await expect(page.locator("#archetype")).toBeEnabled();
+    await page.getByRole("button", { name: /6\. Head Boy Aarav/i }).click();
+    await expect(page.locator("#bot")).toHaveValue("aarav");
     tracker.assertClean();
   });
 
-  test("Pass & Play custom names are XSS-safe and P2 Jugaad coin is inspected", async ({ page }) => {
+  test("Pass & Play custom names are XSS-safe and P2 No Metal foul names offending player", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.goto("/");
     await page.getByRole("button", { name: "Pass & Play" }).click();
 
     await page.locator("#p1name").fill("<img src=x>");
     await page.locator("#p2name").fill("Bunty");
-    await page.locator("#p2_coin").check();
-    await page.locator("#original").check();
+    await page.locator("#p2pen").selectOption("metal");
+    await page.locator("#nometal").check();
     await page.getByRole("button", { name: "Sit down" }).click();
 
     await expect(page.getByRole("heading", { name: "Cheat hai" })).toBeVisible();
-    await expect(page.getByText(/Bunty: Coin in barrel breaks Original Pens Only/i)).toBeVisible();
+    await expect(page.getByText(/Bunty: Steel Clone breaks the No Metal rule/i)).toBeVisible();
     await expect(page.locator("#overlay img")).toHaveCount(0);
     await expect(page.getByText("<img src=x>")).toBeVisible();
     tracker.assertClean();

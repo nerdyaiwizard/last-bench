@@ -1,18 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
 import { cappedPower, OPENING_POWER_CAP, parseShot, roundTrip, snapYaw } from "../src/input/command.ts";
-import { applyMods, EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById, resolvePenSpec } from "../src/pens/roster.ts";
 import { classifyPair, hangingIn, TEAK } from "../src/physics/edge.ts";
 import { v } from "../src/physics/vec2.ts";
-import {
-  applyShot,
-  atRest,
-  clampToHalf,
-  makeWorld,
-  markOuts,
-  pairOut,
-  stepWorld,
-} from "../src/physics/world.ts";
+import { applyShot, atRest, clampToHalf, makeWorld, markOuts, pairOut, stepWorld } from "../src/physics/world.ts";
 import { skipKo, startKo, stepKo } from "../src/cinema/ko.ts";
 
 describe("edge-out", () => {
@@ -33,7 +25,7 @@ describe("edge-out", () => {
   });
 
   it("world marks COM-over-lip as out", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     w.pens[1].pos = v(TEAK.w + 0.4, 26);
     markOuts(w, DEFAULT_RULES);
     expect(pairOut(w)).toBe("b");
@@ -56,20 +48,26 @@ describe("opening cap and yaw", () => {
   });
 });
 
-describe("tape COM", () => {
-  it("shifts mass and COM toward the clip as tape layers add", () => {
+describe("pen mastery levels & archetypes", () => {
+  it("resolves Lv.1..Lv.5 monotonically with zero stat bloat", () => {
     const base = penById("045");
-    const t1 = applyMods(base, { ...EMPTY_MODS, tape: 1 });
-    const t3 = applyMods(base, { ...EMPTY_MODS, tape: 3 });
-    expect(t1.mass).toBeGreaterThan(base.mass);
-    expect(t3.mass).toBeGreaterThan(t1.mass);
-    expect(t3.comOffset).toBeGreaterThan(t1.comOffset);
-    expect(t3.friction).toBeGreaterThan(base.friction);
+    const lv1 = resolvePenSpec(base, 1, "neutral");
+    const lv3 = resolvePenSpec(base, 3, "neutral");
+    const lv5 = resolvePenSpec(base, 5, "neutral");
+    expect(lv5.mass).toBeGreaterThan(lv3.mass);
+    expect(lv3.mass).toBeGreaterThan(lv1.mass);
+    expect(lv5.friction).toBeLessThan(lv1.friction);
   });
 
-  it("coin is the inspectable cheat", () => {
-    const coined = applyMods(penById("stick10"), { ...EMPTY_MODS, coin: true });
-    expect(coined.mass).toBeGreaterThan(penById("stick10").mass + 4);
+  it("applies Lv.4+ trade-off archetypes only at Lv.4 and above", () => {
+    const base = penById("045");
+    const locked = resolvePenSpec(base, 3, "striker");
+    expect(locked.comOffset).toBe(base.comOffset);
+    const striker = resolvePenSpec(base, 4, "striker");
+    const anchor = resolvePenSpec(base, 4, "anchor");
+    expect(striker.comOffset).toBeLessThan(base.comOffset);
+    expect(striker.maxSpeed).toBeGreaterThan(anchor.maxSpeed);
+    expect(anchor.mass).toBeGreaterThan(striker.mass);
   });
 });
 
@@ -95,16 +93,10 @@ describe("place half", () => {
 
 describe("flick physics", () => {
   it("an off-center flick adds spin", () => {
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("stick10"));
     applyShot(
       w.pens[0],
-      {
-        place: { x: 22, y: 26 },
-        yawDeg: 0,
-        contactT: 0.05,
-        aimDeg: 0,
-        power: 0.5,
-      },
+      { place: { x: 22, y: 26 }, yawDeg: 0, contactT: 0.05, aimDeg: 0, power: 0.5 },
       false,
       DEFAULT_RULES,
     );
@@ -112,16 +104,10 @@ describe("flick physics", () => {
   });
 
   it("friction eventually settles a shot", () => {
-    const w = makeWorld(penById("gripper"), penById("045"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("gripper"), penById("045"));
     applyShot(
       w.pens[0],
-      {
-        place: { x: 22, y: 26 },
-        yawDeg: 0,
-        contactT: 0.5,
-        aimDeg: 15,
-        power: 0.25,
-      },
+      { place: { x: 22, y: 26 }, yawDeg: 0, contactT: 0.5, aimDeg: 15, power: 0.25 },
       false,
       DEFAULT_RULES,
     );
@@ -132,12 +118,7 @@ describe("flick physics", () => {
 
 describe("KO sequencer", () => {
   it("hitstop → slow-mo → lettering, skippable only after lettering", () => {
-    const ko = startKo({
-      kind: "ko",
-      loserId: 1,
-      impact: v(100, 26),
-      reducedMotion: false,
-    });
+    const ko = startKo({ kind: "ko", loserId: 1, impact: v(100, 26), reducedMotion: false });
     expect(ko.phase).toBe("hitstop");
     expect(ko.timeScale).toBe(0);
     expect(ko.skippable).toBe(false);
@@ -154,12 +135,7 @@ describe("KO sequencer", () => {
   });
 
   it("reduced motion skips slow-mo", () => {
-    let s = startKo({
-      kind: "double",
-      loserId: "both",
-      impact: v(50, 26),
-      reducedMotion: true,
-    });
+    let s = startKo({ kind: "double", loserId: "both", impact: v(50, 26), reducedMotion: true });
     s = stepKo(s, 0.07, v(50, 26));
     expect(s.phase).not.toBe("slowmo");
     expect(s.lettering).toBe("DOUBLE K.O.");

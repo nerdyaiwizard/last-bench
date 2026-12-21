@@ -27,6 +27,22 @@ export function drawPen(
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
+  // Subtle translucent aura when a signature physics ability triggers
+  if (p.abilityPulse > 0 && !p.out) {
+    const pulseAlpha = Math.min(0.55, p.abilityPulse * 0.9);
+    ctx.strokeStyle =
+      p.spec.id === "gel"
+        ? `rgba(61, 255, 176, ${pulseAlpha})`
+        : p.spec.id === "hero"
+          ? `rgba(74, 141, 255, ${pulseAlpha})`
+          : `rgba(244, 226, 122, ${pulseAlpha})`;
+    ctx.lineWidth = r * 3.8;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+
   // Ground shadow (softens and drifts away as pen drops off desk)
   const shX = 2.5 + fallRatio * 10;
   const shY = 3.5 + fallRatio * 18;
@@ -91,6 +107,19 @@ export function drawPen(
       ctx.beginPath();
       ctx.arc(a.x + ux * r * 0.3, a.y + uy * r * 0.3, r * 0.48, 0, Math.PI * 2);
       ctx.fill();
+
+      // Hairline fracture tell after Splinter Guard absorbs a heavy hit
+      if (p.hairlineCracked) {
+        const cx = a.x + dx * 0.32;
+        const cy = a.y + dy * 0.32;
+        ctx.strokeStyle = "#2b1b09";
+        ctx.lineWidth = Math.max(1.2, r * 0.25);
+        ctx.beginPath();
+        ctx.moveTo(cx - uy * r * 0.85, cy + ux * r * 0.85);
+        ctx.lineTo(cx + ux * r * 0.6, cy + uy * r * 0.6);
+        ctx.lineTo(cx + uy * r * 0.75, cy - ux * r * 0.75);
+        ctx.stroke();
+      }
     }
   } else {
     // Ballpoint / gel / metal barrel with crisp outline
@@ -122,7 +151,7 @@ export function drawPen(
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
 
-    // Ribbed grip texture for Gripper
+    // Molded elastomer ribbed grip for Gripper
     if (p.spec.id === "gripper") {
       ctx.strokeStyle = "rgba(255,255,255,0.22)";
       ctx.lineWidth = Math.max(1, r * 0.28);
@@ -167,8 +196,47 @@ export function drawPen(
     ctx.stroke();
   }
 
+  // Pen Level visual evolution (Lv.3+ veteran scuff marks, Lv.5 heritage brass sheen)
+  if (p.level >= 3) {
+    ctx.strokeStyle = "rgba(25, 20, 15, 0.26)";
+    ctx.lineWidth = Math.max(0.9, r * 0.2);
+    for (const t of [0.46, 0.56]) {
+      const sx = a.x + dx * t;
+      const sy = a.y + dy * t;
+      ctx.beginPath();
+      ctx.moveTo(sx - uy * r * 0.55, sy + ux * r * 0.55);
+      ctx.lineTo(sx + ux * r * 0.3 + uy * r * 0.4, sy + uy * r * 0.3 - ux * r * 0.4);
+      ctx.stroke();
+    }
+  }
+  if (p.level >= 5) {
+    ctx.strokeStyle = "#f4d36a";
+    ctx.lineWidth = r * 2.15;
+    ctx.beginPath();
+    ctx.moveTo(a.x + dx * 0.78, a.y + dy * 0.78);
+    ctx.lineTo(a.x + dx * 0.84, a.y + dy * 0.84);
+    ctx.stroke();
+  }
+
+  // Lv.4+ Archetype tuning ring cue
+  if (p.level >= 4 && p.archetype === "striker") {
+    ctx.strokeStyle = "#ff705c";
+    ctx.lineWidth = r * 2.1;
+    ctx.beginPath();
+    ctx.moveTo(a.x + dx * 0.16, a.y + dy * 0.16);
+    ctx.lineTo(a.x + dx * 0.2, a.y + dy * 0.2);
+    ctx.stroke();
+  } else if (p.level >= 4 && p.archetype === "anchor") {
+    ctx.strokeStyle = "#9aa7b8";
+    ctx.lineWidth = r * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(a.x + dx * 0.7, a.y + dy * 0.7);
+    ctx.lineTo(a.x + dx * 0.75, a.y + dy * 0.75);
+    ctx.stroke();
+  }
+
   // Gold fountain nib for Hero Fountain
-  if (p.spec.id === "hero" && !p.mods.doubleCap) {
+  if (p.spec.id === "hero") {
     ctx.fillStyle = "#e0b72f";
     ctx.beginPath();
     ctx.moveTo(a.x - ux * r * 0.8, a.y - uy * r * 0.8);
@@ -178,59 +246,23 @@ export function drawPen(
     ctx.fill();
   }
 
-  // Tape layers
-  if (p.mods.tape > 0) {
-    ctx.strokeStyle = "#dfd0a0";
-    ctx.lineWidth = r * 2.45;
-    const t0 = 0.34;
-    const t1 = 0.34 + 0.085 * p.mods.tape;
-    ctx.beginPath();
-    ctx.moveTo(a.x + dx * t0, a.y + dy * t0);
-    ctx.lineTo(a.x + dx * t1, a.y + dy * t1);
-    ctx.stroke();
-  }
-
-  // Rubber band mod
-  if (p.mods.rubber) {
-    ctx.strokeStyle = "#c84b31";
-    ctx.lineWidth = r * 2.35;
-    ctx.beginPath();
-    ctx.moveTo(a.x + dx * 0.18, a.y + dy * 0.18);
-    ctx.lineTo(a.x + dx * 0.24, a.y + dy * 0.24);
-    ctx.stroke();
-  }
-
-  // Coin inside barrel
-  if (p.mods.coin) {
-    ctx.fillStyle = "#e0b72f";
-    ctx.strokeStyle = "#5c4308";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc((a.x + b.x) / 2, (a.y + b.y) / 2, r * 0.78, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
   // Clip / cap end
   ctx.fillStyle = p.spec.clip;
   ctx.beginPath();
   ctx.arc(b.x, b.y, r * 1.15, 0, Math.PI * 2);
   ctx.fill();
 
-  if (p.mods.doubleCap) {
-    ctx.fillStyle = p.spec.clip;
-    ctx.strokeStyle = "#111";
-    ctx.lineWidth = 1;
+  if (p.level >= 5) {
+    ctx.fillStyle = "#f4e27a";
     ctx.beginPath();
-    ctx.arc(a.x, a.y, r * 1.12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = "#222";
-    ctx.beginPath();
-    ctx.arc(a.x, a.y, r * 0.55, 0, Math.PI * 2);
+    ctx.arc(b.x, b.y, r * 0.42, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  ctx.fillStyle = "#222";
+  ctx.beginPath();
+  ctx.arc(a.x, a.y, r * 0.55, 0, Math.PI * 2);
+  ctx.fill();
 
   ctx.restore();
 

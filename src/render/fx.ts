@@ -13,6 +13,25 @@ export function drawEffects(
   const dw = m.world.desk.w;
   const dd = m.world.desk.d;
 
+  // Dynamic ability slick zones (Gel Add Lubricant Arc & Hero Capillary Spill)
+  for (const dz of m.world.dynamicZones) {
+    const center = toScreen(cam, v(dz.x + dz.w * 0.5, dz.y + dz.h * 0.5), dw, dd);
+    const rw = dz.w * cam.s * 0.5;
+    const rh = dz.h * cam.s * 0.5;
+    const alpha = dz.turnsLeft >= 2 ? 0.42 : 0.24;
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.rotate((cam.baseDeg * Math.PI) / 180 + cam.seat * Math.PI);
+    ctx.fillStyle = dz.source === "gel" ? `rgba(61, 255, 176, ${alpha})` : `rgba(28, 72, 178, ${alpha})`;
+    ctx.strokeStyle = dz.source === "gel" ? "rgba(180, 255, 224, 0.55)" : "rgba(130, 178, 255, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, Math.max(6, rw), Math.max(4, rh), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   for (const st of m.world.stains) {
     const p = toScreen(cam, st, dw, dd);
     ctx.fillStyle = "rgba(18,44,110,0.36)";

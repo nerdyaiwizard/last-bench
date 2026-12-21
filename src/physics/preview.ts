@@ -2,6 +2,7 @@ import type { ShotCommand } from "../input/command.ts";
 import type { HouseRules } from "../match/rules.ts";
 import { copy, type Vec2 } from "./vec2.ts";
 import {
+  applyLaunchAbilities,
   applyShot,
   stepWorld,
   worldSettled,
@@ -23,7 +24,6 @@ function cloneBody(p: PenBody): PenBody {
   return {
     ...p,
     spec: { ...p.spec },
-    mods: { ...p.mods },
     pos: copy(p.pos),
     vel: copy(p.vel),
   };
@@ -79,6 +79,8 @@ export function simulatePreview(
     baseFriction: world.baseFriction,
     obstacles: world.obstacles,
     zones: world.zones,
+    dynamicZones: world.dynamicZones.map((z) => ({ ...z })),
+    zoneSeq: world.zoneSeq,
     pens: [cloneBody(world.pens[0]), cloneBody(world.pens[1])],
     stains: [],
     shards: [],
@@ -89,6 +91,7 @@ export function simulatePreview(
   const actor = sim.pens[actorId];
   const them = sim.pens[actorId === 0 ? 1 : 0];
   applyShot(actor, cmd, opening, rules);
+  applyLaunchAbilities(sim, actor, cmd);
 
   const attackerPath: Vec2[] = [copy(actor.pos)];
   const attackerPostPath: Vec2[] = [];

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BenchAudio } from "../src/audio/sfx.ts";
 import { BOT_TELEGRAPH_SEC, BOTS, botShot } from "../src/bots/bots.ts";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
-import { EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById } from "../src/pens/roster.ts";
 import { v } from "../src/physics/vec2.ts";
 import { makeWorld } from "../src/physics/world.ts";
 import { detectSetupLegality, resolveBotRewardNotice } from "../src/ui/legality.ts";
@@ -72,35 +72,23 @@ describe("BenchAudio foley & tension", () => {
 describe("Bot fairness & setup legality helpers", () => {
   it("exports BOT_TELEGRAPH_SEC and avoids self-KO on smart bots", () => {
     expect(BOT_TELEGRAPH_SEC).toBeGreaterThanOrEqual(0.5);
-    const w = makeWorld(penById("045"), penById("gripper"), EMPTY_MODS, EMPTY_MODS);
+    const w = makeWorld(penById("045"), penById("gripper"));
     w.pens[0].pos = v(35, 26);
-    w.pens[1].pos = v(90, 26); // close to right edge; shooting backward shouldn't self-KO
+    w.pens[1].pos = v(90, 26);
     const cmd = botShot(BOTS.find((b) => b.id === "monitor")!, w.pens[1], w.pens[0], w, DEFAULT_RULES);
     expect(cmd.power).toBeGreaterThan(0);
     expect(cmd.power).toBeLessThanOrEqual(1);
   });
 
-  it("detectSetupLegality flags metal and coin violations pre-match", () => {
-    const issue1 = detectSetupLegality(
-      { ...DEFAULT_RULES, noMetal: true },
-      "metal",
-      EMPTY_MODS,
-    );
+  it("detectSetupLegality flags metal violations pre-match", () => {
+    const issue1 = detectSetupLegality({ ...DEFAULT_RULES, noMetal: true }, "metal");
     expect(issue1).toContain("No Metal");
-
-    const issue2 = detectSetupLegality(
-      { ...DEFAULT_RULES, originalOnly: true },
-      "045",
-      { ...EMPTY_MODS, coin: true },
-    );
-    expect(issue2).toContain("Coin in barrel");
-
-    expect(detectSetupLegality(DEFAULT_RULES, "045", EMPTY_MODS)).toBeNull();
+    expect(detectSetupLegality(DEFAULT_RULES, "045")).toBeNull();
   });
 
   it("resolveBotRewardNotice distinguishes newly won pens from already owned trophies", () => {
     const stick = penById("stick10");
     expect(resolveBotRewardNotice(stick, false)).toContain("added to your geometry box");
-    expect(resolveBotRewardNotice(stick, true)).toContain("Mastery XP");
+    expect(resolveBotRewardNotice(stick, true)).toContain("mastery bonus");
   });
 });

@@ -3,7 +3,6 @@ export interface HouseRules {
   openingCap: boolean;
   firstTurnKoBan: boolean;
   noMetal: boolean;
-  originalOnly: boolean;
   winnerKeeps: boolean;
   hexSnap: boolean;
   snapPersists?: boolean;
@@ -16,7 +15,6 @@ export const DEFAULT_RULES: HouseRules = {
   openingCap: true,
   firstTurnKoBan: false,
   noMetal: false,
-  originalOnly: false,
   winnerKeeps: false,
   hexSnap: true,
   snapPersists: false,

@@ -2,29 +2,31 @@ import { describe, expect, it } from "vitest";
 import { botFighter, BOTS } from "../src/bots/bots.ts";
 import { startMatch, fire, stepMatch } from "../src/match/match.ts";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
-import { EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById } from "../src/pens/roster.ts";
 
 const you = {
   spec: penById("045"),
-  mods: EMPTY_MODS,
+  level: 3 as const,
+  archetype: "neutral" as const,
   name: "You",
   human: true,
 };
 
 describe("match", () => {
-  it("inspects a coin when original-only is on", () => {
+  it("inspects metal pen when noMetal is on", () => {
     const m = startMatch(
       you,
       {
-        spec: penById("stick10"),
-        mods: { ...EMPTY_MODS, coin: true },
-        name: "Bunty",
+        spec: penById("metal"),
+        level: 3,
+        archetype: "neutral",
+        name: "Sir's Nephew",
         human: false,
       },
-      { ...DEFAULT_RULES, originalOnly: true },
+      { ...DEFAULT_RULES, noMetal: true },
     );
     expect(m.inspectFoul).toBe(1);
-    expect(m.foulReason).toContain("Coin in barrel");
+    expect(m.foulReason).toContain("No Metal");
     expect(m.phase).toBe("over");
   });
 
@@ -64,7 +66,7 @@ describe("match", () => {
   it("practice mode increments practiceOuts without ending match or stealing pens", () => {
     const m = startMatch(
       you,
-      { spec: penById("045"), mods: EMPTY_MODS, name: "Parked 045", human: false },
+      { spec: penById("045"), level: 3, archetype: "neutral", name: "Parked 045", human: false },
       { ...DEFAULT_RULES, winnerKeeps: true, bestOf: 3 },
       false,
       false,
@@ -95,8 +97,7 @@ describe("match", () => {
       false,
       false,
     );
-    m.world.pens[1].pos.x = 96;
-    m.world.pens[1].pos.y = 26;
+    m.world.pens[1].pos = { x: 96, y: 26 };
     fire(m, {
       place: { x: 76, y: 26 },
       yawDeg: 0,

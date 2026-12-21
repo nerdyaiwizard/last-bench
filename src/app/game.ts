@@ -21,6 +21,7 @@ import {
 } from "../input/feel.ts";
 import { CONTACT_PRESETS, defaultAimDeg, powerNotch, SCROLL_KEYS } from "../input/keys.ts";
 import {
+  activePlayCreditMs,
   addYaw,
   canAct,
   fire,
@@ -36,10 +37,17 @@ import {
 } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
 import { dailyDrillForDate, formatDailyShare, todayIsoDate } from "../modes/daily.ts";
+import {
+  collectionLevelFor,
+  COLOSSEUM_THRESHOLD,
+  luckyBoxRewardForStars,
+  luckyBoxStepUpgrade,
+} from "../modes/benchRoad.ts";
 import { DRILLS, scoreDrill, startDrillMatch, type DrillDef } from "../modes/drills.ts";
 import { draftPerks, gauntletWaveSetup } from "../modes/gauntlet.ts";
 import { decodeDrillHash, encodeDrillHash } from "../modes/share.ts";
-import { EMPTY_MODS, penById, type Mods, type PenSpec } from "../pens/roster.ts";
+import { isStoryChapterUnlocked, STORY_CHAPTERS, type StoryChapter } from "../modes/story.ts";
+import { COMMON_GROUND_LEVEL, formatPlayTime, penById, type PenSpec } from "../pens/roster.ts";
 import { simulatePreview, type PreviewResult } from "../physics/preview.ts";
 import type { ReplayFrame } from "../physics/replay.ts";
 import { createRng, hashSeed } from "../physics/rng.ts";
@@ -49,30 +57,55 @@ import { pickOrientation, type Cam } from "../render/camera.ts";
 import { drawMatch, drawReplayFrame, layoutCam, toWorld } from "../render/draw.ts";
 import { losePen, recordMatchResult, winPen } from "../storage/box.ts";
 import {
-  addPenXp,
+  addPenBonusMs,
+  addPenPlayMs,
+  archetypeForPen,
+  awardDailyLuckyBox,
+  claimLuckyBoxReward,
+  formatTrophyMilestones,
+  levelForPen,
   loadSave,
-  modsForSave,
   recordDailyClear,
   recordDrillStars,
   recordGauntletWave,
+  recordStoryMatchOutcome,
+  recordTrophyResult,
   saveState,
+  setPenArchetype,
   type SaveV2,
 } from "../storage/save.ts";
 import { clearHud, renderHud } from "../ui/hud.ts";
 import { resolveBotRewardNotice } from "../ui/legality.ts";
 import {
   readSetupValues,
+  renderBenchRoad,
   renderDrills,
   renderGauntletDraft,
+  renderLuckyBoxModal,
   renderMenu,
   renderResult,
   renderSetup,
+  renderStory,
+  renderStoryBeat,
   type Mode,
 } from "../ui/screens.ts";
 
-type Screen = "menu" | "setup" | "drills" | "gauntlet_draft" | "play" | "replay" | "result";
+type Screen =
+  | "menu"
+  | "road"
+  | "lucky"
+  | "story"
+  | "story_beat"
+  | "setup"
+  | "drills"
+  | "gauntlet_draft"
+  | "play"
+  | "replay"
+  | "result";
 
 const DT = 1 / 120;
+const TROPHY_DUPLICATE_CREDIT_MS = 2 * 60_000;
+const STUCK_WALL_NUDGE = "Warm-up tip: try Common Ground (Lv.3 equal cap) or Chalkboard Drills!";
 
 export class Game {
   private canvas: HTMLCanvasElement;
@@ -85,13 +118,13 @@ export class Game {
   private box: SaveV2 = loadSave();
   private screen: Screen = "menu";
   private match: MatchState | null = null;
+  private creditedMatch: MatchState | null = null;
   private attractMatch: MatchState;
   private mode: Mode = "bot";
   private rules: HouseRules = { ...DEFAULT_RULES };
   private botId = "golu";
   private arenaId: ArenaId = "teak";
   private p2PenId = "stick10";
-  private p2Mods: Mods = { ...EMPTY_MODS };
   private cam: Cam = { ox: 0, oy: 0, s: 1, seat: 0, cx: 0, cy: 0, baseDeg: 0, mode: "landscape" };
   private viewW = 800;
   private viewH = 600;
@@ -107,12 +140,13 @@ export class Game {
   private replayFrames: ReplayFrame[] = [];
   private replayTime = 0;
   private lastResultNotice = "";
+  private lastOutroLines: [string, string] | undefined;
+  private activeChapter: StoryChapter | null = null;
   private activeDrill: DrillDef | null = null;
   private drillShotsUsed = 0;
   private drillMaxPower = 0;
   private gauntletWave = 0;
   private gauntletSpec: PenSpec | null = null;
-  private gauntletMods: Mods = { ...EMPTY_MODS };
   private gauntletRng = createRng(1337);
   private acc = 0;
   private last = performance.now();
@@ -152,9 +186,11 @@ export class Game {
     const boot = new URLSearchParams(location.search).get("play");
     if (shared) {
       this.beginDrill(shared, "drills");
-    } else if (boot === "practice" || boot === "pass" || boot === "bot") {
+    } else if (boot === "practice" || boot === "pass" || boot === "bot" || boot === "common" || boot === "ladder") {
       this.mode = boot;
       this.begin();
+    } else if (boot === "story") {
+      this.openStory();
     } else {
       this.menu();
     }
@@ -162,6 +198,7 @@ export class Game {
   }
 
   destroy(): void {
+    this.flushActivePlayTime();
     cancelAnimationFrame(this.rafId);
     this.ac.abort();
     this.resizeObserver?.disconnect();
@@ -172,14 +209,29 @@ export class Game {
     this.hudActions.innerHTML = "";
   }
 
-  private me(): Fighter {
+  private me(isCommonGround = false): Fighter {
     const id = this.box.equipped;
+    const level = isCommonGround ? COMMON_GROUND_LEVEL : levelForPen(this.box, id);
+    const archetype = isCommonGround ? "neutral" : archetypeForPen(this.box, id);
     return {
       spec: penById(id),
-      mods: modsForSave(this.box, id),
+      level,
+      archetype,
       name: this.mode === "pass" ? this.box.p1Name : "You",
       human: true,
     };
+  }
+
+  private flushActivePlayTime(): { creditedMs: number; prevLevel: number; newLevel: number } {
+    if (!this.match || this.match === this.creditedMatch) {
+      return { creditedMs: 0, prevLevel: 1, newLevel: 1 };
+    }
+    const creditedMs = activePlayCreditMs(this.match);
+    if (creditedMs <= 0) return { creditedMs: 0, prevLevel: 1, newLevel: 1 };
+    this.creditedMatch = this.match;
+    const penId = this.match.fighters[0].spec.id;
+    const { prevLevel, newLevel } = addPenPlayMs(this.box, penId, creditedMs);
+    return { creditedMs, prevLevel, newLevel };
   }
 
   private precision(): AimPrecision {
@@ -258,6 +310,13 @@ export class Game {
         } else if (e.code === "Enter" && !this.isFormElement(e.target)) {
           this.readSetup();
           this.begin();
+        }
+        return;
+      }
+      if (this.screen === "story" || this.screen === "story_beat" || this.screen === "road" || this.screen === "lucky") {
+        if (e.code === "Escape") {
+          if (this.screen === "story_beat") this.openStory();
+          else this.menu();
         }
         return;
       }
@@ -340,18 +399,33 @@ export class Game {
     this.resize();
   }
 
+  private renderMainMenu(): void {
+    renderMenu(
+      this.overlay,
+      this.box,
+      todayIsoDate(),
+      (go) => {
+        this.audio.resume();
+        this.onMenuSelect(go);
+      },
+      () => {
+        this.audio.resume();
+        this.toggleMute();
+      },
+      (queue) => {
+        this.box.onlineQueuePref = queue;
+        saveState(this.box);
+        this.renderMainMenu();
+      },
+    );
+  }
+
   private toggleMute(): void {
     this.audio.setMuted(!this.audio.muted);
     this.box.muted = this.audio.muted;
     saveState(this.box);
     if (this.screen === "menu") {
-      renderMenu(this.overlay, this.box, todayIsoDate(), (go) => {
-        this.audio.resume();
-        this.onMenuSelect(go);
-      }, () => {
-        this.audio.resume();
-        this.toggleMute();
-      });
+      this.renderMainMenu();
     } else {
       this.syncHudActions();
     }
@@ -664,7 +738,7 @@ export class Game {
   };
 
   private tick(dt: number): void {
-    if (this.screen === "menu") {
+    if (this.screen === "menu" || this.screen === "story" || this.screen === "story_beat" || this.screen === "road" || this.screen === "lucky") {
       this.tickAttract(dt);
       return;
     }
@@ -739,7 +813,7 @@ export class Game {
         const def = BOTS.find((b) => b.id === this.match!.fighters[this.match!.turn].botId) ?? BOTS[0]!;
         const me = livePen(this.match);
         const them = this.match.world.pens[this.match.turn === 0 ? 1 : 0];
-        this.botPlanned = botShot(def, me, them, this.match.world, this.rules, Math.random, this.match.openingFlick);
+        this.botPlanned = botShot(def, me, them, this.match.world, this.match.rules, Math.random, this.match.openingFlick);
         this.botWait = 0;
       }
       this.botWait += dt;
@@ -759,7 +833,7 @@ export class Game {
     }
 
     const before = this.match.ko?.phase ?? null;
-    const ev = stepMatch(this.match, dt);
+    const ev = stepMatch(this.match, dt, !document.hidden);
     if (ev.turnExpired) this.resetTransient();
 
     // Slide foley from highest on-desk pen speed
@@ -831,14 +905,14 @@ export class Game {
         fire(m, botShot(def, me, them, m.world, DEFAULT_RULES));
       }
     }
-    stepMatch(m, dt);
+    stepMatch(m, dt, false);
     if (m.phase === "over") {
       this.attractMatch = startMatch(botFighter(BOTS[0]!), botFighter(BOTS[1]!), DEFAULT_RULES, true, false);
     }
   }
 
   private paint(): void {
-    if (this.screen === "menu") {
+    if (this.screen === "menu" || this.screen === "story" || this.screen === "story_beat" || this.screen === "road" || this.screen === "lucky") {
       const cam = layoutCam(
         this.viewW,
         this.viewH,
@@ -971,7 +1045,9 @@ export class Game {
     const shareSetupBtn =
       this.mode === "practice" ? `<button data-copy-setup title="Copy shareable drill link">Copy Setup</button>` : "";
     const boxLabel =
-      this.mode === "drills" || this.mode === "daily" || this.mode === "gauntlet" ? "Corridor" : "Geometry Box";
+      this.mode === "drills" || this.mode === "daily" || this.mode === "gauntlet" || this.mode === "story"
+        ? "Corridor"
+        : "Geometry Box";
     this.hudActions.innerHTML = `
       ${resetBtn}
       ${shareSetupBtn}
@@ -1013,7 +1089,8 @@ export class Game {
     });
     this.hudActions.querySelector("[data-box]")?.addEventListener("click", () => {
       this.audio.resume();
-      if (this.mode === "drills" || this.mode === "daily" || this.mode === "gauntlet") {
+      this.flushActivePlayTime();
+      if (this.mode === "drills" || this.mode === "daily" || this.mode === "gauntlet" || this.mode === "story") {
         this.menu();
       } else {
         this.setup(this.mode);
@@ -1033,30 +1110,27 @@ export class Game {
   }
 
   private menu(): void {
+    this.flushActivePlayTime();
     this.screen = "menu";
     this.match = null;
     this.activeDrill = null;
+    this.activeChapter = null;
+    this.lastOutroLines = undefined;
     this.resetTransient();
     clearHud(this.hudRoot);
     this.touch.innerHTML = "";
     this.hudActions.innerHTML = "";
-    renderMenu(
-      this.overlay,
-      this.box,
-      todayIsoDate(),
-      (go) => {
-        this.audio.resume();
-        this.onMenuSelect(go);
-      },
-      () => {
-        this.audio.resume();
-        this.toggleMute();
-      },
-    );
+    this.renderMainMenu();
   }
 
   private onMenuSelect(go: Mode): void {
-    if (go === "drills") {
+    if (go === "road") {
+      this.openBenchRoad();
+    } else if (go === "lucky") {
+      this.openLuckyBox();
+    } else if (go === "story") {
+      this.openStory();
+    } else if (go === "drills") {
       this.openDrills();
     } else if (go === "daily") {
       this.beginDrill(dailyDrillForDate(todayIsoDate()), "daily");
@@ -1065,6 +1139,133 @@ export class Game {
     } else {
       this.setup(go);
     }
+  }
+
+  private openBenchRoad(): void {
+    this.screen = "road";
+    this.resetTransient();
+    clearHud(this.hudRoot);
+    this.touch.innerHTML = "";
+    this.hudActions.innerHTML = "";
+    renderBenchRoad(
+      this.overlay,
+      this.box,
+      () => this.openLuckyBox(),
+      () => this.menu(),
+    );
+  }
+
+  private openLuckyBox(): void {
+    if (this.box.luckyBoxes.pending <= 0) {
+      this.menu();
+      return;
+    }
+    this.screen = "lucky";
+    this.resetTransient();
+    clearHud(this.hudRoot);
+    this.touch.innerHTML = "";
+    this.hudActions.innerHTML = "";
+    const penId = this.box.equipped;
+    const penName = penById(penId).name;
+    let stars: 1 | 2 | 3 | 4 | 5 = 1;
+    let tapsLeft = 4;
+    const rng = createRng(hashSeed(`${todayIsoDate()}:${this.box.wins}:${this.box.trophies}:${Date.now()}`));
+
+    const drawStep = (rewardLabel: string | null) => {
+      renderLuckyBoxModal(
+        this.overlay,
+        {
+          stars,
+          tapsLeft,
+          penName,
+          rewardLabel,
+          pendingAfter: this.box.luckyBoxes.pending,
+        },
+        {
+          onTap: () => {
+            this.audio.tick();
+            tapsLeft -= 1;
+            const colLv = collectionLevelFor(this.box.penPlayMs, this.box.penBonusMs);
+            stars = luckyBoxStepUpgrade(stars, colLv, rng());
+            if (tapsLeft <= 0 || stars >= 5) {
+              const reward = luckyBoxRewardForStars(stars, 4 - tapsLeft, this.box.owned);
+              const lvRes = claimLuckyBoxReward(this.box, penId, reward, todayIsoDate());
+              const note =
+                lvRes.newLevel > lvRes.prevLevel
+                  ? `${reward.label} · ${penName} leveled up to Lv.${lvRes.newLevel}!`
+                  : reward.label;
+              drawStep(note);
+            } else {
+              drawStep(null);
+            }
+          },
+          onDone: () => this.menu(),
+          onNext: () => this.openLuckyBox(),
+        },
+      );
+    };
+    drawStep(null);
+  }
+
+  private openStory(): void {
+    this.mode = "story";
+    this.screen = "story";
+    this.activeChapter = null;
+    this.resetTransient();
+    clearHud(this.hudRoot);
+    this.touch.innerHTML = "";
+    this.hudActions.innerHTML = "";
+    renderStory(
+      this.overlay,
+      this.box,
+      (chapter) => {
+        this.audio.resume();
+        this.activeChapter = chapter;
+        this.screen = "story_beat";
+        renderStoryBeat(
+          this.overlay,
+          chapter,
+          () => {
+            this.audio.resume();
+            this.launchStoryChapter(chapter);
+          },
+          () => this.openStory(),
+        );
+      },
+      () => this.menu(),
+    );
+  }
+
+  private launchStoryChapter(chapter: StoryChapter): void {
+    this.mode = "story";
+    this.activeChapter = chapter;
+    this.lastOutroLines = undefined;
+    const def = BOTS.find((b) => b.id === chapter.botId) ?? BOTS[0]!;
+    if (chapter.rules.noMetal && penById(this.box.equipped).metal) {
+      this.box.equipped = this.box.owned.find((id) => !penById(id).metal) ?? "045";
+      saveState(this.box);
+    }
+    this.match = startMatch(
+      this.me(false),
+      botFighter(def),
+      chapter.rules,
+      this.box.reducedMotion,
+      true,
+      false,
+      chapter.arenaId,
+      false,
+    );
+    this.creditedMatch = null;
+    this.contactT = 0.5;
+    this.cam.seat = 0;
+    this.seatTarget = 0;
+    this.resetTransient();
+    this.syncCam();
+    this.screen = "play";
+    this.overlay.innerHTML = "";
+    clearHud(this.hudRoot);
+    this.syncHudActions();
+    this.mountTouchControls();
   }
 
   private openDrills(): void {
@@ -1094,8 +1295,8 @@ export class Game {
     this.activeDrill = drill;
     this.drillShotsUsed = 0;
     this.drillMaxPower = 0;
-    const mods = mode === "daily" ? EMPTY_MODS : modsForSave(this.box, drill.p1Pen);
-    this.match = startDrillMatch(drill, this.box.reducedMotion, mods);
+    this.match = startDrillMatch(drill, this.box.reducedMotion, COMMON_GROUND_LEVEL);
+    this.creditedMatch = null;
     this.contactT = 0.5;
     this.cam.seat = 0;
     this.seatTarget = 0;
@@ -1112,16 +1313,17 @@ export class Game {
     this.mode = "gauntlet";
     this.gauntletWave = 1;
     this.gauntletSpec = { ...penById(this.box.equipped) };
-    this.gauntletMods = modsForSave(this.box, this.box.equipped);
     this.gauntletRng = createRng(hashSeed(`${todayIsoDate()}:${this.box.wins}:${Date.now()}`));
     this.launchGauntletWave();
   }
 
   private launchGauntletWave(): void {
     const { arenaId, bot, rivalScale } = gauntletWaveSetup(this.gauntletWave, this.gauntletRng);
+    const id = this.box.equipped;
     const playerFighter: Fighter = {
-      spec: this.gauntletSpec ?? penById(this.box.equipped),
-      mods: { ...this.gauntletMods },
+      spec: this.gauntletSpec ?? penById(id),
+      level: levelForPen(this.box, id),
+      archetype: archetypeForPen(this.box, id),
       name: "You",
       human: true,
     };
@@ -1139,8 +1341,10 @@ export class Game {
       true,
       false,
       arenaId,
+      false,
     );
     this.match.singleKo = true;
+    this.creditedMatch = null;
     this.contactT = 0.5;
     this.cam.seat = 0;
     this.seatTarget = 0;
@@ -1154,6 +1358,7 @@ export class Game {
   }
 
   private setup(mode: Mode): void {
+    this.flushActivePlayTime();
     this.mode = mode;
     this.screen = "setup";
     this.resetTransient();
@@ -1169,16 +1374,15 @@ export class Game {
         botId: this.botId,
         arenaId: this.arenaId,
         p2PenId: this.p2PenId,
-        p2Mods: this.p2Mods,
       },
-      modsForSave(this.box, this.box.equipped),
       {
         onBack: () => {
           this.readSetup();
           this.menu();
         },
         onPickPen: (nextId) => {
-          if (this.mode === "bot" && !this.box.owned.includes(nextId)) return;
+          const lockUnowned = this.mode === "bot" || this.mode === "ladder";
+          if (lockUnowned && !this.box.owned.includes(nextId)) return;
           this.readSetup();
           this.box.equipped = nextId;
           saveState(this.box);
@@ -1197,16 +1401,10 @@ export class Game {
           if (this.rules.noMetal && p1Spec.metal) {
             this.box.equipped = this.box.owned.find((id) => !penById(id).metal) ?? "045";
           }
-          if (this.rules.originalOnly) {
-            const m1 = modsForSave(this.box, this.box.equipped);
-            m1.coin = false;
-            this.box.mods[this.box.equipped] = m1;
-            this.p2Mods.coin = false;
-          }
           if (this.mode === "pass" && this.rules.noMetal && penById(this.p2PenId).metal) {
             this.p2PenId = "045";
           }
-          if (this.mode === "bot") {
+          if (this.mode === "bot" || this.mode === "ladder" || this.mode === "common") {
             const rival = BOTS.find((b) => b.id === this.botId);
             if (rival && this.rules.noMetal && penById(rival.penId).metal) {
               this.rules.noMetal = false;
@@ -1225,25 +1423,21 @@ export class Game {
   }
 
   private readSetup(): void {
-    const vals = readSetupValues(
-      this.overlay,
-      {
-        mode: this.mode,
-        box: this.box,
-        rules: this.rules,
-        botId: this.botId,
-        arenaId: this.arenaId,
-        p2PenId: this.p2PenId,
-        p2Mods: this.p2Mods,
-      },
-      modsForSave(this.box, this.box.equipped),
-    );
-    this.box.mods[this.box.equipped] = vals.p1Mods;
+    const vals = readSetupValues(this.overlay, {
+      mode: this.mode,
+      box: this.box,
+      rules: this.rules,
+      botId: this.botId,
+      arenaId: this.arenaId,
+      p2PenId: this.p2PenId,
+    });
+    if (levelForPen(this.box, this.box.equipped) >= 4) {
+      setPenArchetype(this.box, this.box.equipped, vals.archetype);
+    }
     this.box.reducedMotion = vals.reducedMotion;
     this.box.prefs = vals.prefs;
     this.box.p1Name = vals.p1Name;
     this.box.p2Name = vals.p2Name;
-    this.p2Mods = vals.p2Mods;
     this.rules = vals.rules;
     this.botId = vals.botId;
     this.arenaId = vals.arenaId;
@@ -1252,18 +1446,33 @@ export class Game {
   }
 
   private begin(): void {
-    if (this.mode === "bot" && !this.box.owned.includes(this.box.equipped)) {
+    const lockUnowned = this.mode === "bot" || this.mode === "ladder";
+    if (lockUnowned && !this.box.owned.includes(this.box.equipped)) {
       this.box.equipped = this.box.owned[0]!;
       saveState(this.box);
     }
-    const a = this.me();
+    const isCommon = this.mode === "common";
+    const a = this.me(isCommon);
     let b: Fighter;
     if (this.mode === "pass") {
-      b = { spec: penById(this.p2PenId), mods: { ...this.p2Mods }, name: this.box.p2Name, human: true };
+      b = {
+        spec: penById(this.p2PenId),
+        level: COMMON_GROUND_LEVEL,
+        archetype: "neutral",
+        name: this.box.p2Name,
+        human: true,
+      };
     } else if (this.mode === "practice") {
-      b = { spec: penById("045"), mods: { ...EMPTY_MODS }, name: "Parked 045", human: false };
+      b = {
+        spec: penById("045"),
+        level: COMMON_GROUND_LEVEL,
+        archetype: "neutral",
+        name: "Parked 045",
+        human: false,
+      };
     } else {
-      b = botFighter(BOTS.find((x) => x.id === this.botId) ?? BOTS[0]!);
+      const def = BOTS.find((x) => x.id === this.botId) ?? BOTS[0]!;
+      b = botFighter(def, isCommon ? COMMON_GROUND_LEVEL : undefined, isCommon ? "neutral" : undefined);
     }
     this.match = startMatch(
       a,
@@ -1273,8 +1482,9 @@ export class Game {
       this.mode !== "practice",
       this.mode === "practice",
       this.arenaId,
+      isCommon,
     );
-
+    this.creditedMatch = null;
     this.contactT = 0.5;
     this.cam.seat = 0;
     this.seatTarget = 0;
@@ -1413,21 +1623,73 @@ export class Game {
     const isFoul = this.match.inspectFoul !== null;
     const youWon = this.match.winner === 0;
     this.lastResultNotice = "";
+    this.lastOutroLines = undefined;
+
+    const timeRes = !isFoul ? this.flushActivePlayTime() : { creditedMs: 0, prevLevel: 1, newLevel: 1 };
+    const lvUpNote =
+      timeRes.creditedMs > 0 && timeRes.newLevel > timeRes.prevLevel
+        ? ` · ${this.match.fighters[0].spec.name} leveled up to Lv.${timeRes.newLevel}!`
+        : timeRes.creditedMs > 0
+          ? ` · +${formatPlayTime(timeRes.creditedMs)} active`
+          : "";
+
+    if (!isFoul && this.mode === "story" && this.activeChapter) {
+      const outcome = recordStoryMatchOutcome(
+        this.box,
+        this.activeChapter.id,
+        this.match.fighters[0].spec.id,
+        youWon,
+        todayIsoDate(),
+      );
+      if (youWon && outcome.storyRes) {
+        const res = outcome.storyRes;
+        const tr = outcome.trophyRes;
+        recordMatchResult(this.box, true, this.activeChapter.botId);
+        this.lastOutroLines = this.activeChapter.outro;
+        const parts: string[] = [];
+        if (tr && tr.delta !== 0) parts.push(`${tr.delta > 0 ? "+" : ""}${tr.delta} 🏆`);
+        if (res.firstClear) {
+          parts.push(`Unlocked: ${this.activeChapter.rewardLabel}`);
+          parts.push(`+5m bonus credit`);
+        } else {
+          parts.push("Chapter replayed (no trophies)");
+        }
+        if (tr?.newArenaName) parts.push(`Arena unlocked: ${tr.newArenaName}!`);
+        const msNote = tr ? formatTrophyMilestones(tr.unlockedMilestones) : "";
+        if (msNote) parts.push(msNote);
+        if (tr?.boxAwarded) parts.push(`+1 Lucky Pencil Box!`);
+        if (timeRes.creditedMs > 0) parts.push(`+${formatPlayTime(timeRes.creditedMs)} active`);
+        const lvBefore = timeRes.creditedMs > 0 ? timeRes.prevLevel : res.prevLevel;
+        if (res.newLevel > lvBefore) {
+          parts.push(`LEVEL UP → Lv.${res.newLevel}!`);
+        }
+        if (res.grantedLegend) {
+          parts.push("★ Bench Legend crest earned!");
+        }
+        this.lastResultNotice = parts.join(" · ");
+      } else {
+        recordMatchResult(this.box, false, this.activeChapter.botId);
+        const nudge = (this.box.lossStreak ?? 0) >= 2 ? ` · ${STUCK_WALL_NUDGE}` : "";
+        this.lastResultNotice = outcome.wasReplay
+          ? `Chapter replay lost · no trophies changed${lvUpNote}${nudge}`
+          : `Try ${this.activeChapter.label} again · no trophies lost in Story${lvUpNote}${nudge}`;
+      }
+      this.showResultOverlay();
+      return;
+    }
 
     if (!isFoul && this.mode === "gauntlet") {
       if (youWon) {
         recordGauntletWave(this.box, this.gauntletWave);
         this.screen = "gauntlet_draft";
-        const perks = draftPerks(this.gauntletRng, this.gauntletMods);
+        const perks = draftPerks(this.gauntletRng);
         renderGauntletDraft(
           this.overlay,
           this.gauntletWave,
           perks,
           (perk) => {
             const base = this.gauntletSpec ?? penById(this.box.equipped);
-            const applied = perk.apply(base, this.gauntletMods);
-            this.gauntletSpec = applied.spec;
-            this.gauntletMods = applied.mods;
+            this.gauntletSpec = perk.apply(base);
             this.gauntletWave += 1;
             this.launchGauntletWave();
           },
@@ -1439,7 +1701,7 @@ export class Game {
       const wasSparkleOwned = this.box.owned.includes("sparkle");
       recordGauntletWave(this.box, cleared);
       const unlockedSparkle = !wasSparkleOwned && this.box.owned.includes("sparkle");
-      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${unlockedSparkle ? " · Sparkle Neon unlocked!" : ""}`;
+      this.lastResultNotice = `Cleared ${cleared} wave${cleared === 1 ? "" : "s"} · Best: Wave ${this.box.gauntletBest}${unlockedSparkle ? " · Sparkle Neon unlocked!" : ""}${lvUpNote}`;
       this.showResultOverlay();
       return;
     }
@@ -1470,21 +1732,36 @@ export class Game {
 
     if (isFoul) {
       this.lastResultNotice = this.match.foulReason ?? "Inspect failed. Bring a legal pen.";
-    } else if (this.mode === "bot") {
-      recordMatchResult(this.box, youWon, this.match.fighters[1].botId);
-      addPenXp(this.box, this.match.fighters[0].spec.id, youWon ? 100 : 25);
-      if (this.match.stolen) {
-        if (youWon) {
-          const alreadyOwned = this.box.owned.includes(this.match.stolen.id);
-          this.lastResultNotice = resolveBotRewardNotice(this.match.stolen, alreadyOwned);
-          if (alreadyOwned) addPenXp(this.box, this.match.fighters[0].spec.id, 150);
-          else winPen(this.box, this.match.stolen.id);
+    } else if (this.mode === "bot" || this.mode === "ladder" || this.mode === "common") {
+      recordMatchResult(this.box, youWon, this.mode === "bot" ? this.match.fighters[1].botId : undefined);
+      if (this.mode === "common") {
+        const gotBox = youWon ? awardDailyLuckyBox(this.box, todayIsoDate()) : false;
+        this.lastResultNotice = `Common Ground (Lv.3 Equal Cap)${gotBox ? " · +1 Lucky Pencil Box!" : ""}${lvUpNote}`;
+      } else {
+        const wasInColosseum = this.box.trophies >= COLOSSEUM_THRESHOLD;
+        const tr = recordTrophyResult(this.box, youWon, this.match.fighters[0].spec.id, todayIsoDate());
+        const unit = wasInColosseum ? "CR" : "🏆";
+        const shieldTag = tr.lossShielded ? " (Loss Shield <450)" : tr.gateHeld ? " (Gate held)" : "";
+        const msStr = formatTrophyMilestones(tr.unlockedMilestones);
+        const trophyNote = `${tr.delta >= 0 ? "+" : ""}${tr.delta} ${unit}${shieldTag}${tr.newArenaName ? ` · Arena: ${tr.newArenaName}!` : ""}${msStr ? ` · ${msStr}` : ""}${tr.boxAwarded ? " · +1 Lucky Box!" : ""}`;
+        const nudge = !youWon && (this.box.lossStreak ?? 0) >= 2 ? ` · ${STUCK_WALL_NUDGE}` : "";
+        if (this.match.stolen) {
+          if (youWon) {
+            const alreadyOwned = this.box.owned.includes(this.match.stolen.id);
+            this.lastResultNotice = `${resolveBotRewardNotice(this.match.stolen, alreadyOwned)} · ${trophyNote}${lvUpNote}`;
+            if (alreadyOwned) addPenBonusMs(this.box, this.match.fighters[0].spec.id, TROPHY_DUPLICATE_CREDIT_MS);
+            else winPen(this.box, this.match.stolen.id);
+          } else {
+            const canLose = this.box.owned.length > 1;
+            losePen(this.box, this.match.fighters[0].spec.id);
+            this.lastResultNotice =
+              (canLose
+                ? `${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.`
+                : `${this.match.fighters[0].spec.name} spared (last pen in geometry box).`) +
+              ` · ${trophyNote}${lvUpNote}${nudge}`;
+          }
         } else {
-          const canLose = this.box.owned.length > 1;
-          losePen(this.box, this.match.fighters[0].spec.id);
-          this.lastResultNotice = canLose
-            ? `${this.match.fighters[0].spec.name} lost to ${this.match.fighters[1].name}.`
-            : `${this.match.fighters[0].spec.name} spared (last pen in geometry box).`;
+          this.lastResultNotice = `${trophyNote}${lvUpNote}${nudge}`;
         }
       }
     } else if (this.match.stolen && this.mode === "pass") {
@@ -1502,36 +1779,48 @@ export class Game {
     let statsLine = "";
     let nextBot = null;
 
-    if (!isFoul && this.mode === "bot") {
+    if (!isFoul && (this.mode === "bot" || this.mode === "ladder")) {
       statsLine = `Record: ${this.box.wins}–${this.box.losses} · Streak: ${this.box.streak} · Bench: ${this.box.beatenBots.length}/${BOTS.length}`;
-      if (youWon) nextBot = nextRival(this.box.beatenBots);
+      if (youWon && this.mode === "bot") nextBot = nextRival(this.box.beatenBots);
     }
 
     let nextDrill: DrillDef | null = null;
+    let nextChapter: StoryChapter | null = null;
     if (!isFoul && this.mode === "drills" && youWon && this.activeDrill && this.activeDrill.num > 0) {
       nextDrill = DRILLS.find((d) => d.num === this.activeDrill!.num + 1) ?? null;
+    }
+    if (!isFoul && this.mode === "story" && youWon && this.activeChapter) {
+      const idx = STORY_CHAPTERS.findIndex((c) => c.id === this.activeChapter!.id);
+      const next = STORY_CHAPTERS[idx + 1];
+      if (next && isStoryChapterUnlocked(idx + 1, this.box.story.clearedChapters)) {
+        nextChapter = next;
+      }
     }
 
     const gauntletCleared = Math.max(0, this.gauntletWave - 1);
     const title = isFoul
       ? "Cheat hai"
-      : this.mode === "gauntlet"
-        ? `Gauntlet Over · Cleared ${gauntletCleared} wave${gauntletCleared === 1 ? "" : "s"}`
-        : this.mode === "daily"
-          ? youWon
-            ? "Daily Cleared!"
-            : "Daily Missed"
-          : this.mode === "drills"
+      : this.mode === "story" && this.activeChapter
+        ? youWon
+          ? `${this.activeChapter.label} Cleared!`
+          : `${this.activeChapter.label} Failed`
+        : this.mode === "gauntlet"
+          ? `Gauntlet Over · Cleared ${gauntletCleared} wave${gauntletCleared === 1 ? "" : "s"}`
+          : this.mode === "daily"
             ? youWon
-              ? this.activeDrill && this.activeDrill.num > 0
-                ? `Drill #${this.activeDrill.num} Cleared!`
-                : "Drill Cleared!"
-              : "Drill Failed"
-            : this.mode === "pass"
-              ? `${this.match.fighters[this.match.winner ?? 0].name} wins!`
-              : youWon
-                ? "Desk hai tera"
-                : "Pen gira";
+              ? "Daily Cleared!"
+              : "Daily Missed"
+            : this.mode === "drills"
+              ? youWon
+                ? this.activeDrill && this.activeDrill.num > 0
+                  ? `Drill #${this.activeDrill.num} Cleared!`
+                  : "Drill Cleared!"
+                : "Drill Failed"
+              : this.mode === "pass"
+                ? `${this.match.fighters[this.match.winner ?? 0].name} wins!`
+                : youWon
+                  ? "Desk hai tera"
+                  : "Pen gira";
 
     const shareText =
       this.mode === "daily" && youWon
@@ -1551,12 +1840,18 @@ export class Game {
         nextBot,
         shareText,
         hasReplay: this.match.lastKoReplay.length > 0,
-        nextDrillLabel: nextDrill ? `Next: #${nextDrill.num} ${nextDrill.title} →` : undefined,
+        nextDrillLabel: nextChapter
+          ? `Next: ${nextChapter.label} ${nextChapter.title} →`
+          : nextDrill
+            ? `Next: #${nextDrill.num} ${nextDrill.title} →`
+            : undefined,
+        outroLines: this.lastOutroLines,
       },
       {
         onAgain: () => {
           this.audio.resume();
-          if (this.mode === "gauntlet") this.startGauntlet();
+          if (this.mode === "story" && this.activeChapter) this.launchStoryChapter(this.activeChapter);
+          else if (this.mode === "gauntlet") this.startGauntlet();
           else if ((this.mode === "drills" || this.mode === "daily") && this.activeDrill) {
             this.beginDrill(this.activeDrill, this.mode);
           } else {
@@ -1565,7 +1860,8 @@ export class Game {
         },
         onSetup: () => {
           this.audio.resume();
-          if (this.mode === "drills") this.openDrills();
+          if (this.mode === "story") this.openStory();
+          else if (this.mode === "drills") this.openDrills();
           else if (this.mode === "daily" || this.mode === "gauntlet") this.menu();
           else this.setup(this.mode);
         },
@@ -1585,9 +1881,22 @@ export class Game {
           this.startReplay();
         },
         onNextDrill: () => {
-          if (!nextDrill) return;
           this.audio.resume();
-          this.beginDrill(nextDrill, "drills");
+          if (nextChapter) {
+            this.activeChapter = nextChapter;
+            this.screen = "story_beat";
+            renderStoryBeat(
+              this.overlay,
+              nextChapter,
+              () => {
+                this.audio.resume();
+                this.launchStoryChapter(nextChapter);
+              },
+              () => this.openStory(),
+            );
+          } else if (nextDrill) {
+            this.beginDrill(nextDrill, "drills");
+          }
         },
       },
     );

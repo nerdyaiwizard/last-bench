@@ -37,3 +37,56 @@ workflows:
     artifacts:
       - dist/**/*
       - test-results/**/*
+
+  ios-appstore-release:
+    name: Build & Archive iOS App Store IPA (Capacitor)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    integrations:
+      app_store_connect: app_store_connect_key
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: "v*"
+          include: true
+    environment:
+      node: 24
+      xcode: latest
+      cocoapods: default
+      vars:
+        BUNDLE_ID: "com.lastbench.penfight"
+        XCODE_WORKSPACE: "ios/App/App.xcworkspace"
+        XCODE_SCHEME: "App"
+        APP_STORE_CONNECT_APP_ID: "$APP_STORE_CONNECT_APP_ID"
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: "com.lastbench.penfight"
+    scripts:
+      - name: Install dependencies & verify tests + web build
+        script: |
+          npm ci
+          npm test
+          npm run build
+      - name: Scaffold & sync Capacitor iOS wrapper
+        script: |
+          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7
+          if [ ! -d "ios" ]; then npx cap add ios; fi
+          npx cap sync ios
+          cp ios-meta/PrivacyInfo.xcprivacy ios/App/App/PrivacyInfo.xcprivacy
+          cp ios-meta/AppIcon-1024.png ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+      - name: Apply App Store signing & build IPA
+        script: |
+          xcode-project use-profiles --project ios/App/App.xcodeproj
+          agvtool new-version -all ${BUILD_NUMBER:-1}
+          xcode-project build-ipa \
+            --workspace "$XCODE_WORKSPACE" \
+            --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - dist/**/*
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true

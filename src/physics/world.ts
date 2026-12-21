@@ -1,6 +1,16 @@
 import type { ArenaId, DeskArena, DeskObstacle, DeskZone } from "../desks/arenas.ts";
-import type { Mods, PenSpec } from "../pens/roster.ts";
-import { applyMods, inertiaOf } from "../pens/roster.ts";
+import {
+  abilityRankForLevel,
+  COMMON_GROUND_LEVEL,
+  inertiaOf,
+  resolveArchetypeForLevel,
+  resolvePenSpec,
+  type AbilityId,
+  type AbilityRank,
+  type PenArchetypeId,
+  type PenLevel,
+  type PenSpec,
+} from "../pens/roster.ts";
 import type { ShotCommand } from "../input/command.ts";
 import { cappedPower } from "../input/command.ts";
 import type { HouseRules } from "../match/rules.ts";
@@ -28,7 +38,26 @@ export const REST_V = 2.2;
 export const REST_W = 0.4;
 export const FLOOR_Z = 38;
 export const SNAP_IMPULSE = 640;
+export const HERO_SPILL_IMPULSE = 220;
 export const MAX_STAINS = 48;
+export const MAX_DYNAMIC_ZONES = 2;
+
+const SKIP_DURATION = [0, 0.22, 0.28, 0.34] as const;
+const SKIP_FRICTION_MULT = [1, 0.75, 0.68, 0.62] as const;
+const HEX_CHIP_LOSS = [0, 0.08, 0.06, 0.04] as const;
+const HEX_LIP_MARGIN = [0, 0.08, 0.12, 0.16] as const;
+const SWEET_SPOT_BOOST = [0, 0.1, 0.14, 0.18] as const;
+const STICTION_MULT = [1, 1.45, 1.65, 1.85] as const;
+const GEL_SMEAR_MULT = [1, 0.74, 0.7, 0.66] as const;
+const INERTIA_BRACE_REDUCTION = [0, 0.08, 0.12, 0.16] as const;
+const EXTENDED_LEVER_BOOST = [0, 0.08, 0.12, 0.16] as const;
+const HERO_SPILL_MULT = [1, 0.72, 0.68, 0.64] as const;
+
+export interface DynamicZone extends DeskZone {
+  turnsLeft: number;
+  source: "gel" | "hero";
+  ownerId: 0 | 1;
+}
 
 export interface Shard {
   pos: Vec2;
@@ -62,7 +91,23 @@ export interface ImpactRing {
 export interface PenBody {
   id: 0 | 1;
   spec: PenSpec;
-  mods: Mods;
+  level: PenLevel;
+  archetype: PenArchetypeId;
+  abilityRank: AbilityRank;
+  /** Reset on each shot (Resonance Ping, Hero Capillary Spill guard) */
+  abilityUsedThisTurn: boolean;
+  /** Reset each round (Skip-Skid 1x/rd) */
+  skipUsedThisRound: boolean;
+  /** Seconds remaining for Skip-Skid low-drag burst */
+  skipTimer: number;
+  /** Reset each round (Hex Splinter Guard 1x/rd) */
+  crackAbsorbed: boolean;
+  /** Visual hairline fracture state on Hex Pencil */
+  hairlineCracked: boolean;
+  /** Guard so a single heavy impact creates at most 1 Hero ink spill per shot */
+  heroSpillUsedThisTurn: boolean;
+  /** Seconds remaining for crisp ability aura VFX */
+  abilityPulse: number;
   pos: Vec2;
   vel: Vec2;
   angle: number;
@@ -83,6 +128,8 @@ export interface World {
   baseFriction: number;
   obstacles: DeskObstacle[];
   zones: DeskZone[];
+  dynamicZones: DynamicZone[];
+  zoneSeq: number;
   pens: [PenBody, PenBody];
   stains: Vec2[];
   shards: Shard[];
@@ -91,10 +138,12 @@ export interface World {
 }
 
 export interface StepEvent {
-  kind: "clack" | "ink" | "out" | "snap" | "teeter";
+  kind: "clack" | "ink" | "out" | "snap" | "teeter" | "ability";
   at: Vec2;
   heavy: boolean;
   impulse?: number;
+  ability?: AbilityId;
+  label?: string;
 }
 
 function axis(angle: number): Vec2 {
@@ -118,18 +167,35 @@ export function contactPoint(p: PenBody, contactT: number): Vec2 {
   return lerp(nib, clip, clamp(contactT, 0, 1));
 }
 
+export function barrelTAt(p: PenBody, pt: Vec2): number {
+  const { nib } = endpoints(p);
+  const a = axis(p.angle);
+  return clamp(dot(sub(pt, nib), a) / Math.max(1e-6, p.spec.length), 0, 1);
+}
+
 export function makeBody(
   id: 0 | 1,
   spec: PenSpec,
-  mods: Mods,
   pos: Vec2,
   angle: number,
+  level: PenLevel = COMMON_GROUND_LEVEL,
+  archetype: PenArchetypeId = "neutral",
 ): PenBody {
-  const live = applyMods(spec, mods);
+  const resolvedArch = resolveArchetypeForLevel(archetype, level);
+  const live = resolvePenSpec(spec, level, resolvedArch);
   return {
     id,
     spec: live,
-    mods,
+    level,
+    archetype: resolvedArch,
+    abilityRank: abilityRankForLevel(level),
+    abilityUsedThisTurn: false,
+    skipUsedThisRound: false,
+    skipTimer: 0,
+    crackAbsorbed: false,
+    hairlineCracked: false,
+    heroSpillUsedThisTurn: false,
+    abilityPulse: 0,
     pos: copy(pos),
     vel: v(0, 0),
     angle,
@@ -142,6 +208,31 @@ export function makeBody(
     nearSave: false,
     out: false,
   };
+}
+
+export function pushDynamicZone(w: World, zone: Omit<DynamicZone, "id">): void {
+  const clampedX = clamp(zone.x, 0, Math.max(0, w.desk.w - zone.w));
+  const clampedY = clamp(zone.y, 0, Math.max(0, w.desk.d - zone.h));
+  w.zoneSeq += 1;
+  w.dynamicZones.push({
+    ...zone,
+    id: `dyn-${zone.source}-${w.zoneSeq}`,
+    x: clampedX,
+    y: clampedY,
+  });
+  while (w.dynamicZones.length > MAX_DYNAMIC_ZONES) {
+    w.dynamicZones.shift();
+  }
+}
+
+export function expireDynamicZones(w: World): void {
+  for (let i = w.dynamicZones.length - 1; i >= 0; i--) {
+    const z = w.dynamicZones[i]!;
+    z.turnsLeft -= 1;
+    if (z.turnsLeft <= 0) {
+      w.dynamicZones.splice(i, 1);
+    }
+  }
 }
 
 export function atRest(p: PenBody): boolean {
@@ -173,6 +264,10 @@ export function applyShot(p: PenBody, cmd: ShotCommand, opening: boolean, rules:
   p.vel = v(0, 0);
   p.omega = 0;
   p.nearSave = false;
+  p.abilityUsedThisTurn = false;
+  p.heroSpillUsedThisTurn = false;
+  p.skipTimer = 0;
+
   const power = cappedPower(cmd.power, opening, rules.openingCap);
   const aim = degToRad(cmd.aimDeg);
   const dir = v(Math.cos(aim), Math.sin(aim));
@@ -188,15 +283,83 @@ export function applyShot(p: PenBody, cmd: ShotCommand, opening: boolean, rules:
   const rCrossDir = cross(r, dir);
   const effMass = 1 / (invM + rCrossDir * rCrossDir * invI);
   const mag = power * p.spec.maxSpeed * Math.sqrt(p.spec.mass * effMass);
-  applyImpulse(p, grab, scale(dir, mag));
+
+  // Max-Tip Sniper: Extended Lever boosts rotational whip coupling on off-center flicks.
+  let torqueMult = 1;
+  if (p.spec.id === "maxtip" && p.abilityRank > 0 && Math.abs(cmd.contactT - 0.5) >= 0.3) {
+    torqueMult = 1 + EXTENDED_LEVER_BOOST[p.abilityRank];
+    p.abilityPulse = 0.55;
+  }
+
+  // Stick 10: Skip-Skid triggers once per round (preferentially on opening or first flick).
+  if (p.spec.id === "stick10" && p.abilityRank > 0 && !p.skipUsedThisRound) {
+    p.skipUsedThisRound = true;
+    p.skipTimer = SKIP_DURATION[p.abilityRank];
+    p.abilityPulse = Math.max(p.abilityPulse, 0.55);
+  }
+
+  applyImpulse(p, grab, scale(dir, mag), torqueMult);
 }
 
-function applyImpulse(p: PenBody, point: Vec2, J: Vec2): void {
+/**
+ * Apply shot-launch desk-state abilities (Gel Add Lubricant Arc).
+ * Shared identically by match.fire() and simulatePreview().
+ */
+export function applyLaunchAbilities(w: World, p: PenBody, cmd: ShotCommand): StepEvent | null {
+  if (p.spec.id === "gel" && p.abilityRank > 0 && Math.abs(cmd.contactT - 0.5) >= 0.25) {
+    const aim = degToRad(cmd.aimDeg);
+    const zw = 10;
+    const zh = 4.2;
+    const cx = p.pos.x + Math.cos(aim) * 5;
+    const cy = p.pos.y + Math.sin(aim) * 5;
+    pushDynamicZone(w, {
+      kind: "slick",
+      label: "Gel Slick",
+      x: cx - zw / 2,
+      y: cy - zh / 2,
+      w: zw,
+      h: zh,
+      mult: GEL_SMEAR_MULT[p.abilityRank],
+      turnsLeft: 2,
+      source: "gel",
+      ownerId: p.id,
+    });
+    p.abilityPulse = 0.55;
+    return {
+      kind: "ability",
+      at: copy(p.pos),
+      heavy: false,
+      ability: "lubricant_arc",
+      label: "LUBRICANT ARC!",
+    };
+  }
+  if (p.spec.id === "stick10" && p.skipTimer > 0) {
+    return {
+      kind: "ability",
+      at: copy(p.pos),
+      heavy: false,
+      ability: "skip_skid",
+      label: "SKIP-SKID!",
+    };
+  }
+  if (p.spec.id === "maxtip" && p.abilityRank > 0 && Math.abs(cmd.contactT - 0.5) >= 0.3) {
+    return {
+      kind: "ability",
+      at: copy(p.pos),
+      heavy: false,
+      ability: "extended_lever",
+      label: "EXTENDED LEVER!",
+    };
+  }
+  return null;
+}
+
+function applyImpulse(p: PenBody, point: Vec2, J: Vec2, torqueMult = 1): void {
   const invM = 1 / p.spec.mass;
   const invI = 1 / inertiaOf(p.spec);
   const r = sub(point, p.pos);
   p.vel = add(p.vel, scale(J, invM));
-  p.omega += cross(r, J) * invI;
+  p.omega += cross(r, J) * invI * torqueMult;
 }
 
 export function overlapDepth(a: PenBody, b: PenBody): number {
@@ -247,13 +410,42 @@ function resolveImpulse(
   const rna = cross(ra, n);
   const rnb = cross(rb, n);
   const denomN = invMa + invMb + rna * rna * invIa + rnb * rnb * invIb;
+
+  const tA = barrelTAt(a, pa);
+  const tB = barrelTAt(b, pb);
+
+  // 045 Classic: Sweet-Spot Knock — pure central impact increases elastic transfer.
+  let sweetRank: AbilityRank = 0;
+  if (a.spec.id === "045" && a.abilityRank > 0 && Math.abs(tB - 0.5) < 0.14) {
+    sweetRank = Math.max(sweetRank, a.abilityRank) as AbilityRank;
+  }
+  if (b.spec.id === "045" && b.abilityRank > 0 && Math.abs(tA - 0.5) < 0.14) {
+    sweetRank = Math.max(sweetRank, b.abilityRank) as AbilityRank;
+  }
+
+  // Steel Clone: Inertia Brace — stationary steel damps central micro-dinks.
+  let scaleA = 1;
+  let scaleB = 1;
+  let braced = false;
+  if (a.spec.id === "metal" && a.abilityRank > 0 && len(a.vel) < 2 && Math.abs(tA - 0.5) < 0.2) {
+    scaleA = 1 - INERTIA_BRACE_REDUCTION[a.abilityRank];
+    braced = true;
+  }
+  if (b.spec.id === "metal" && b.abilityRank > 0 && len(b.vel) < 2 && Math.abs(tB - 0.5) < 0.2) {
+    scaleB = 1 - INERTIA_BRACE_REDUCTION[b.abilityRank];
+    braced = true;
+  }
+
   let j = 0;
   if (vn < 0 && denomN > 1e-12) {
-    const e = Math.min(a.spec.restitution, b.spec.restitution);
+    let e = Math.min(a.spec.restitution, b.spec.restitution);
+    if (sweetRank > 0) {
+      e = Math.min(0.92, e * (1 + SWEET_SPOT_BOOST[sweetRank]));
+    }
     j = ((-(1 + e) * vn) / denomN) * contactShare;
     const Jn = scale(n, j);
-    applyImpulse(a, pa, scale(Jn, -1));
-    applyImpulse(b, pb, Jn);
+    applyImpulse(a, pa, scale(Jn, -scaleA));
+    applyImpulse(b, pb, scale(Jn, scaleB));
   }
   const va2 = add(a.vel, crossZ(a.omega, ra));
   const vb2 = add(b.vel, crossZ(b.omega, rb));
@@ -270,19 +462,34 @@ function resolveImpulse(
       const maxF = FRICTION * Math.abs(j);
       jt = clamp(jt, -maxF, maxF);
       const Jt = scale(t, jt);
-      applyImpulse(a, pa, scale(Jt, -1));
-      applyImpulse(b, pb, Jt);
+      applyImpulse(a, pa, scale(Jt, -scaleA));
+      applyImpulse(b, pb, scale(Jt, scaleB));
     }
   }
   const imp = Math.abs(j);
   if (imp <= 1e-3) return null;
   const heavy = imp > 40;
   const ink = (a.spec.gel || b.spec.gel) && heavy;
+  let ability: AbilityId | undefined;
+  let label: string | undefined;
+  if (sweetRank > 0 && imp > 15) {
+    ability = "sweet_spot";
+    label = "SWEET SPOT!";
+    if (a.spec.id === "045" && a.abilityRank > 0 && Math.abs(tB - 0.5) < 0.14) a.abilityPulse = 0.45;
+    if (b.spec.id === "045" && b.abilityRank > 0 && Math.abs(tA - 0.5) < 0.14) b.abilityPulse = 0.45;
+  } else if (braced && imp > 12) {
+    ability = "inertia_brace";
+    label = "INERTIA BRACE!";
+    if (scaleA < 1) a.abilityPulse = 0.45;
+    if (scaleB < 1) b.abilityPulse = 0.45;
+  }
   return {
     kind: ink ? "ink" : "clack",
     at: lerp(pa, pb, 0.5),
     heavy,
     impulse: imp,
+    ability,
+    label,
   };
 }
 
@@ -299,12 +506,18 @@ function collide(a: PenBody, b: PenBody): StepEvent | null {
     let sumX = 0;
     let sumY = 0;
     let hitCount = 0;
+    let ability: AbilityId | undefined;
+    let label: string | undefined;
     for (const c of m.contacts) {
       const ev = resolveImpulse(a, b, m.n, c.pa, c.pb, share);
       if (ev) {
         totalImp += ev.impulse ?? 0;
         heavy = heavy || ev.heavy;
         ink = ink || ev.kind === "ink";
+        if (!ability && ev.ability) {
+          ability = ev.ability;
+          label = ev.label;
+        }
         sumX += ev.at.x;
         sumY += ev.at.y;
         hitCount += 1;
@@ -312,7 +525,14 @@ function collide(a: PenBody, b: PenBody): StepEvent | null {
     }
     if (totalImp > 1e-3 && (!best || totalImp > (best.impulse ?? 0))) {
       const hitAt = hitCount > 0 ? v(sumX / hitCount, sumY / hitCount) : m.contacts[0]!.pa;
-      best = { kind: ink ? "ink" : "clack", at: hitAt, heavy: heavy || totalImp > 40, impulse: totalImp };
+      best = {
+        kind: ink ? "ink" : "clack",
+        at: hitAt,
+        heavy: heavy || totalImp > 40,
+        impulse: totalImp,
+        ability,
+        label,
+      };
     }
     resolveOverlap(a, b, m);
   }
@@ -353,7 +573,9 @@ export function separatePensForPlacement(w: World, activeId: 0 | 1): void {
   }
 }
 
-function slide(p: PenBody, dt: number, frictionScale = 1): void {
+function slide(p: PenBody, dt: number, desk: Desk, frictionScale = 1): void {
+  if (p.abilityPulse > 0) p.abilityPulse = Math.max(0, p.abilityPulse - dt);
+
   if (p.out) {
     if (p.fallZ >= FLOOR_Z && p.fallVz > 0) {
       p.fallZ = FLOOR_Z;
@@ -374,6 +596,22 @@ function slide(p: PenBody, dt: number, frictionScale = 1): void {
     p.omega *= airDrag;
     return;
   }
+
+  let effScale = frictionScale;
+  // Stick 10: Skip-Skid cuts drag cleanly during early low-mass glide window.
+  if (p.skipTimer > 0 && p.abilityRank > 0) {
+    effScale *= SKIP_FRICTION_MULT[p.abilityRank];
+    p.skipTimer = Math.max(0, p.skipTimer - dt);
+  }
+  // Gripper: Stiction Plant spikes static brake grip near desk lip at low slip speed.
+  if (p.spec.id === "gripper" && p.abilityRank > 0) {
+    const edgeDist = Math.min(p.pos.x, desk.w - p.pos.x, p.pos.y, desk.d - p.pos.y);
+    if (edgeDist <= 8 && len(p.vel) < 38) {
+      effScale *= STICTION_MULT[p.abilityRank];
+      p.abilityPulse = Math.max(p.abilityPulse, 0.2);
+    }
+  }
+
   p.pos = add(p.pos, scale(p.vel, dt));
   p.angle += p.omega * dt;
 
@@ -382,7 +620,7 @@ function slide(p: PenBody, dt: number, frictionScale = 1): void {
   const perp = v(-a.y, a.x);
   const vPar = dot(p.vel, a);
   const vPerp = dot(p.vel, perp);
-  const mu = p.spec.friction * frictionScale;
+  const mu = p.spec.friction * effScale;
   const dropPar = mu * G * dt;
   const dropPerp = mu * p.spec.rollGrip * G * dt;
   const nextPar = Math.abs(vPar) <= dropPar ? 0 : vPar - Math.sign(vPar) * dropPar;
@@ -390,7 +628,7 @@ function slide(p: PenBody, dt: number, frictionScale = 1): void {
   p.vel = add(scale(a, nextPar), scale(perp, nextPerp));
 
   const crossMult = p.spec.crossSection === "hex" ? 1.8 : p.spec.crossSection === "tri" ? 1.4 : 1;
-  const damp = p.spec.angDamp * crossMult * Math.max(0.75, Math.min(1.5, frictionScale));
+  const damp = p.spec.angDamp * crossMult * Math.max(0.75, Math.min(1.5, effScale));
   p.omega *= Math.exp(-damp * dt);
   if (Math.abs(p.omega) < 0.05) p.omega = 0;
 }
@@ -408,7 +646,24 @@ export function markOuts(w: World, rules: HouseRules): StepEvent[] {
     const ov = computeOverhang(nib, clip, p.pos, w.desk);
     const prevOverhang = p.overhang;
     p.overhang = ov.ratio;
-    const out = rules.centreOut ? comOut(p.pos, w.desk) : fullyOff(p, w.desk);
+
+    let out: boolean;
+    if (rules.centreOut) {
+      if (p.spec.id === "hex" && p.abilityRank > 0) {
+        // Hex Pencil: flat faces raise effective overhang tip-over margin.
+        const margin = p.spec.length * 0.5 * HEX_LIP_MARGIN[p.abilityRank];
+        out =
+          p.pos.x < -margin ||
+          p.pos.x > w.desk.w + margin ||
+          p.pos.y < -margin ||
+          p.pos.y > w.desk.d + margin;
+      } else {
+        out = comOut(p.pos, w.desk);
+      }
+    } else {
+      out = fullyOff(p, w.desk);
+    }
+
     if (out) {
       p.out = true;
       p.overhang = 1;
@@ -437,6 +692,28 @@ export function applyHexStub(p: PenBody): void {
 
 function snapHexPencil(p: PenBody, hitAt: Vec2, w: World, impulse: number): StepEvent | null {
   if (!p.spec.hex || p.snapped) return null;
+
+  // Hex Pencil: Splinter Guard absorbs the first >= SNAP_IMPULSE hit per round as a hairline crack.
+  if (p.abilityRank > 0 && !p.crackAbsorbed) {
+    const loss = HEX_CHIP_LOSS[p.abilityRank];
+    p.crackAbsorbed = true;
+    p.hairlineCracked = true;
+    p.abilityPulse = 0.7;
+    p.spec = {
+      ...p.spec,
+      length: Math.max(10, p.spec.length * (1 - loss)),
+      mass: Math.max(3.6, p.spec.mass * (1 - loss * 0.75)),
+    };
+    return {
+      kind: "ability",
+      at: copy(hitAt),
+      heavy: true,
+      impulse,
+      ability: "splinter_guard",
+      label: "SPLINTER GUARD!",
+    };
+  }
+
   const oldLen = p.spec.length;
   const stubLen = Math.max(8.5, oldLen * 0.58);
   const brokenLen = Math.max(2.5, oldLen - stubLen);
@@ -550,8 +827,10 @@ export function stepWorld(
   const h = dt / steps;
   for (let i = 0; i < steps; i++) {
     for (const p of w.pens) {
-      const fScale = w.baseFriction * (w.zones.length > 0 ? zoneFrictionAt(w.zones, p.pos) : 1);
-      slide(p, h, fScale);
+      let fScale = w.baseFriction;
+      if (w.zones.length > 0) fScale *= zoneFrictionAt(w.zones, p.pos);
+      if (w.dynamicZones.length > 0) fScale *= zoneFrictionAt(w.dynamicZones, p.pos);
+      slide(p, h, w.desk, fScale);
     }
     if (w.obstacles.length > 0) {
       for (const p of w.pens) {
@@ -583,6 +862,38 @@ export function stepWorld(
           spawnBurst(w, c.at, 8, "#f4e27a", 34, 5.2);
         } else if ((c.impulse ?? 0) > 12) {
           spawnBurst(w, c.at, 4, "#fff2c6", 20, 3.0);
+        }
+      }
+      // Hero Fountain: Capillary Spill drops a dynamic ink slick beneath the struck pen.
+      if ((c.impulse ?? 0) > HERO_SPILL_IMPULSE) {
+        for (const p of w.pens) {
+          if (p.spec.id === "hero" && p.abilityRank > 0 && !p.heroSpillUsedThisTurn) {
+            const other = w.pens[p.id === 0 ? 1 : 0];
+            p.heroSpillUsedThisTurn = true;
+            p.abilityPulse = 0.6;
+            const zw = 10;
+            const zh = 6;
+            pushDynamicZone(w, {
+              kind: "slick",
+              label: "Ink Spill",
+              x: other.pos.x - zw / 2,
+              y: other.pos.y - zh / 2,
+              w: zw,
+              h: zh,
+              mult: HERO_SPILL_MULT[p.abilityRank],
+              turnsLeft: 2,
+              source: "hero",
+              ownerId: p.id,
+            });
+            events.push({
+              kind: "ability",
+              at: copy(other.pos),
+              heavy: true,
+              impulse: c.impulse,
+              ability: "capillary_spill",
+              label: "CAPILLARY SPILL!",
+            });
+          }
         }
       }
       if (rules.hexSnap && (c.impulse ?? 0) >= SNAP_IMPULSE) {
@@ -620,9 +931,11 @@ function isArena(d: Desk | DeskArena): d is DeskArena {
 export function makeWorld(
   specA: PenSpec,
   specB: PenSpec,
-  modsA: Mods,
-  modsB: Mods,
   deskOrArena: Desk | DeskArena = TEAK,
+  levelA: PenLevel = COMMON_GROUND_LEVEL,
+  levelB: PenLevel = COMMON_GROUND_LEVEL,
+  archA: PenArchetypeId = "neutral",
+  archB: PenArchetypeId = "neutral",
 ): World {
   const desk: Desk = { w: deskOrArena.w, d: deskOrArena.d };
   const [pa, pb] = defaultSpots(desk);
@@ -633,9 +946,11 @@ export function makeWorld(
     baseFriction: arena?.baseFriction ?? 1,
     obstacles: arena ? arena.obstacles.map((o) => ({ ...o })) : [],
     zones: arena ? arena.zones.map((z) => ({ ...z })) : [],
+    dynamicZones: [],
+    zoneSeq: 0,
     pens: [
-      makeBody(0, specA, modsA, pa, 0),
-      makeBody(1, specB, modsB, pb, Math.PI),
+      makeBody(0, specA, pa, 0, levelA, archA),
+      makeBody(1, specB, pb, Math.PI, levelB, archB),
     ],
     stains: [],
     shards: [],

@@ -1,9 +1,59 @@
 import { expect, test } from "@playwright/test";
 import { getHudText, observeCanvasHud, trackErrors, waitFrames } from "./helpers.ts";
 
-test.describe("Phase 4-6 modes, arenas, share hashes, and PWA offline", () => {
+test.describe("v3 modes (Story, Bench Road, Lucky Box), drills, share hashes, and PWA offline", () => {
   test.beforeEach(async ({ page }) => {
     await observeCanvasHud(page);
+  });
+
+  test("Story Mode displays 6 chapters, opens chalkboard intro beat, and launches Ch. 1", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: /Story Mode/i }).click();
+    await expect(page.getByRole("heading", { name: "Last Bench Chronicles" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Ch\. 1 · Period 6 Begins/i })).toBeEnabled();
+    await expect(page.getByRole("button", { name: /Ch\. 2 · The Whispering Shelf/i })).toBeDisabled();
+    await expect(page.getByRole("button", { name: /Ch\. 5B · The Head Boy/i })).toBeDisabled();
+
+    await page.getByRole("button", { name: /Ch\. 1 · Period 6 Begins/i }).click();
+    await expect(page.getByRole("heading", { name: "Period 6 Begins" })).toBeVisible();
+    await page.getByRole("button", { name: "Sit down" }).click();
+    await waitFrames(page, 4);
+    expect(await getHudText(page)).toContain("Golu");
+    tracker.assertClean();
+  });
+
+  test("Bench Road displays Arenas/Milestones and Lucky Pencil Box opens in 4 taps with zero timer", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "last-bench-geometry-box-v2",
+        JSON.stringify({
+          version: 2,
+          owned: ["stick10", "hex", "045"],
+          equipped: "045",
+          trophies: 120,
+          luckyBoxes: { date: "2026-12-20", openedToday: 0, pending: 1 },
+        }),
+      );
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Bench Road & Milestones" }).click();
+    await expect(page.getByRole("heading", { name: /120.*Library Bench/i })).toBeVisible();
+    await expect(page.getByText("Arena 6 · Head Boy's Colosseum")).toBeVisible();
+    await page.getByRole("button", { name: /Open Lucky Pencil Box/i }).click();
+    await expect(page.getByRole("heading", { name: "Lucky Pencil Box" })).toBeVisible();
+
+    for (let i = 0; i < 4; i++) {
+      const tapBtn = page.getByRole("button", { name: /Tap Box/i });
+      if (await tapBtn.isVisible()) await tapBtn.click();
+    }
+    await expect(page.getByText(/Lucky Box · \+/i)).toBeVisible();
+    await page.getByRole("button", { name: "Back to Corridor" }).click();
+    await expect(page.getByRole("heading", { name: "LAST BENCH" })).toBeVisible();
+    tracker.assertClean();
   });
 
   test("Chalkboard Drills screen opens and launches #1 Back-Bench Opener cleanly", async ({ page }) => {
@@ -92,13 +142,12 @@ test.describe("Phase 4-6 modes, arenas, share hashes, and PWA offline", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "LAST BENCH" })).toBeVisible();
 
-    // Wait for service worker to activate and claim this client
     await expect
       .poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller)), { timeout: 6000 })
       .toBe(true);
 
     const cachedUrls = await page.evaluate(async () => {
-      const cache = await caches.open("last-bench-cache-v2");
+      const cache = await caches.open("last-bench-cache-v3");
       const reqs = await cache.keys();
       return reqs.map((r) => new URL(r.url).pathname);
     });

@@ -3,7 +3,7 @@ import { BOTS, botShot } from "../src/bots/bots.ts";
 import { ARENAS, arenaById } from "../src/desks/arenas.ts";
 import { fire, startMatch, stepMatch } from "../src/match/match.ts";
 import { DEFAULT_RULES } from "../src/match/rules.ts";
-import { EMPTY_MODS, penById, ROSTER } from "../src/pens/roster.ts";
+import { penById, ROSTER } from "../src/pens/roster.ts";
 import { zoneFrictionAt } from "../src/physics/obstacles.ts";
 import { v } from "../src/physics/vec2.ts";
 import { applyShot, makeWorld, stepWorld } from "../src/physics/world.ts";
@@ -32,7 +32,7 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
   it("steel scale bumper on Exam Desk deflects a pen cleanly without tunneling", () => {
     const exam = arenaById("exam");
     const scale = exam.obstacles[0]!;
-    const w = makeWorld(penById("045"), penById("stick10"), EMPTY_MODS, EMPTY_MODS, exam);
+    const w = makeWorld(penById("045"), penById("stick10"), exam);
     w.pens[0].pos = v(scale.x - 10, scale.y + scale.h / 2);
     w.pens[0].angle = 0.25;
     applyShot(
@@ -47,7 +47,6 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
       if (evs.some((e) => e.kind === "clack")) sawBumper = true;
     }
     expect(sawBumper).toBe(true);
-    // Pen must remain outside scale AABB
     const inside =
       w.pens[0].pos.x > scale.x &&
       w.pens[0].pos.x < scale.x + scale.w &&
@@ -68,9 +67,7 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
     const warn = detectSetupLegality(
       { ...DEFAULT_RULES, noMetal: true },
       "045",
-      EMPTY_MODS,
       nephew.penId,
-      nephew.mods,
       nephew.name,
     );
     expect(warn).toContain("Sir's Nephew");
@@ -79,8 +76,8 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
 
   it("Period 6 timer forfeits turn if player runs out of clock", () => {
     const m = startMatch(
-      { spec: penById("045"), mods: EMPTY_MODS, name: "P1", human: true },
-      { spec: penById("stick10"), mods: EMPTY_MODS, name: "P2", human: true },
+      { spec: penById("045"), level: 3, archetype: "neutral", name: "P1", human: true },
+      { spec: penById("stick10"), level: 3, archetype: "neutral", name: "P2", human: true },
       { ...DEFAULT_RULES, periodSix: true },
       false,
       false,
@@ -93,8 +90,8 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
 
   it("snapPersists keeps Hex Pencil stubbed on next round when enabled", () => {
     const m = startMatch(
-      { spec: penById("metal"), mods: EMPTY_MODS, name: "P1", human: true },
-      { spec: penById("hex"), mods: EMPTY_MODS, name: "P2", human: true },
+      { spec: penById("metal"), level: 1, archetype: "neutral", name: "P1", human: true },
+      { spec: penById("hex"), level: 1, archetype: "neutral", name: "P2", human: true },
       { ...DEFAULT_RULES, hexSnap: true, snapPersists: true, openingCap: false },
       true,
       false,
@@ -111,7 +108,7 @@ describe("Phase 4: 10 Pens & 5 Schoolyard Arenas", () => {
 
   it("smart bot respects obstacles on Exam Desk and produces valid shot", () => {
     const exam = arenaById("exam");
-    const w = makeWorld(penById("045"), penById("gripper"), EMPTY_MODS, EMPTY_MODS, exam);
+    const w = makeWorld(penById("045"), penById("gripper"), exam);
     const cmd = botShot(BOTS.find((b) => b.id === "monitor")!, w.pens[1], w.pens[0], w, DEFAULT_RULES);
     expect(Number.isFinite(cmd.aimDeg)).toBe(true);
     expect(cmd.power).toBeGreaterThan(0);

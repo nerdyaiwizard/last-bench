@@ -5,7 +5,7 @@ import { dailyDrillForDate, formatDailyShare } from "../src/modes/daily.ts";
 import { DRILLS, scoreDrill, startDrillMatch } from "../src/modes/drills.ts";
 import { draftPerks, gauntletWaveSetup } from "../src/modes/gauntlet.ts";
 import { decodeDrillHash, encodeDrillHash } from "../src/modes/share.ts";
-import { EMPTY_MODS, penById } from "../src/pens/roster.ts";
+import { penById } from "../src/pens/roster.ts";
 import { createRng } from "../src/physics/rng.ts";
 import {
   defaultSave,
@@ -53,7 +53,6 @@ describe("Daily seeded drill & share formatting", () => {
     expect(d1a.arenaId).toBe(d1b.arenaId);
     expect(d1a.p2Pos.x !== d2.p2Pos.x || d1a.arenaId !== d2.arenaId || d1a.p1Pen !== d2.p1Pen).toBe(true);
 
-    // Must also be solvable in 1 shot using its verified solutionHint
     const m = startDrillMatch(d1a, true);
     fire(m, d1a.solutionHint!);
     for (let i = 0; i < 900; i++) {
@@ -72,7 +71,7 @@ describe("Daily seeded drill & share formatting", () => {
 });
 
 describe("Recess Gauntlet & SaveV2 milestones", () => {
-  it("scales waves and drafts 3 distinct Jugaad perks deterministically", () => {
+  it("scales waves and drafts 3 distinct desk/physics modifiers deterministically", () => {
     const rng = createRng(42);
     const w1 = gauntletWaveSetup(1, rng);
     const w5 = gauntletWaveSetup(5, rng);
@@ -84,10 +83,15 @@ describe("Recess Gauntlet & SaveV2 milestones", () => {
     expect(new Set(perks.map((p) => p.id)).size).toBe(3);
 
     const base = penById("045");
-    const upgraded = perks[0]!.apply(base, { ...EMPTY_MODS });
-    expect(upgraded.spec.mass !== base.mass || upgraded.spec.friction !== base.friction || upgraded.mods.doubleCap).toBe(
-      true,
-    );
+    const upgraded = perks[0]!.apply(base);
+    expect(
+      upgraded.mass !== base.mass ||
+        upgraded.friction !== base.friction ||
+        upgraded.restitution !== base.restitution ||
+        upgraded.rollGrip !== base.rollGrip ||
+        upgraded.length !== base.length ||
+        upgraded.maxSpeed !== base.maxSpeed,
+    ).toBe(true);
   });
 
   it("unlocks Max-Tip at 5 Drill stars and Sparkle Neon at Gauntlet Wave 3", () => {
@@ -132,7 +136,6 @@ describe("URL #drill= encoder/decoder security & clamping", () => {
     expect(decoded!.p1Pen).toBe("045");
     expect(decoded!.p2Pos).toEqual({ x: 86, y: 18 });
 
-    // Malformed / oversized / unknown IDs return null cleanly
     expect(decodeDrillHash("#drill=not_valid_base64!!!")).toBeNull();
     expect(decodeDrillHash("#drill=" + "A".repeat(1200))).toBeNull();
     const evilHash = `#drill=${btoa(
@@ -140,10 +143,9 @@ describe("URL #drill= encoder/decoder security & clamping", () => {
     )}`;
     expect(decodeDrillHash(evilHash)).toBeNull();
 
-    // Ensure match can start from decoded drill
     const m = startMatch(
-      { spec: penById(decoded!.p1Pen), mods: EMPTY_MODS, name: "You", human: true },
-      { spec: penById(decoded!.p2Pen), mods: EMPTY_MODS, name: "Target", human: false },
+      { spec: penById(decoded!.p1Pen), level: 3, archetype: "neutral", name: "You", human: true },
+      { spec: penById(decoded!.p2Pen), level: 3, archetype: "neutral", name: "Target", human: false },
       DEFAULT_RULES,
       true,
       false,

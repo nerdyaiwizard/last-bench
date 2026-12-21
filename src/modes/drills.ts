@@ -2,7 +2,7 @@ import type { ArenaId } from "../desks/arenas.ts";
 import type { ShotCommand } from "../input/command.ts";
 import { startMatch, type MatchState } from "../match/match.ts";
 import { DEFAULT_RULES, type HouseRules } from "../match/rules.ts";
-import { EMPTY_MODS, penById, type Mods } from "../pens/roster.ts";
+import { COMMON_GROUND_LEVEL, penById, type PenLevel } from "../pens/roster.ts";
 import { pushOutOfObstacles } from "../physics/obstacles.ts";
 import { degToRad, type Vec2, v } from "../physics/vec2.ts";
 import { endpoints, separatePens } from "../physics/world.ts";
@@ -107,8 +107,8 @@ export const DRILLS: DrillDef[] = [
     p2Pos: v(91, 31),
     p2YawDeg: 180,
     parShots: 1,
-    starPowerMax: 0.94,
-    solutionHint: { place: v(64, 29), yawDeg: 5, contactT: 0.5, aimDeg: 4.2, power: 0.89 },
+    starPowerMax: 0.96,
+    solutionHint: { place: v(64, 29), yawDeg: 5, contactT: 0.5, aimDeg: 4.2, power: 0.94 },
   }),
   makeDrill({
     id: "d6-felt-brake",
@@ -130,7 +130,7 @@ export const DRILLS: DrillDef[] = [
     id: "d7-granite-skate",
     num: 7,
     title: "Granite Sniper",
-    hint: "Science Lab granite slides forever—a gentle 45% tap is plenty!",
+    hint: "Science Lab granite slides forever—a gentle 52% tap is plenty!",
     arenaId: "lab",
     p1Pen: "gel",
     p2Pen: "stick10",
@@ -146,7 +146,7 @@ export const DRILLS: DrillDef[] = [
     id: "d8-chalk-trap",
     num: 8,
     title: "Chalk Dust Recovery",
-    hint: "Heavy chalk slows your start—punch through to clear Steel Clone.",
+    hint: "Heavy chalk slows your start—punch through to clear 045.",
     arenaId: "lab",
     p1Pen: "metal",
     p2Pen: "045",
@@ -178,7 +178,7 @@ export const DRILLS: DrillDef[] = [
     id: "d10-hex-snap",
     num: 10,
     title: "Break the Hex",
-    hint: "Full-power Steel Clone slam snaps the Hex Pencil in half!",
+    hint: "Full-power Steel Clone slam cracks Hex Pencil's Splinter Guard!",
     arenaId: "teak",
     p1Pen: "metal",
     p2Pen: "hex",
@@ -243,7 +243,7 @@ export const DRILLS: DrillDef[] = [
     id: "d14-overhang-save",
     num: 14,
     title: "Teeter Rescue",
-    hint: "You're hanging off the bottom lip—blast forward to KO Gripper safely!",
+    hint: "You're hanging off the bottom lip—blast through Gripper's Stiction Plant safely!",
     arenaId: "monsoon",
     p1Pen: "trimax",
     p2Pen: "gripper",
@@ -252,8 +252,8 @@ export const DRILLS: DrillDef[] = [
     p2Pos: v(80, 10),
     p2YawDeg: 0,
     parShots: 1,
-    starPowerMax: 0.92,
-    solutionHint: { place: v(78, 45), yawDeg: 274, contactT: 0.5, aimDeg: 274, power: 0.89 },
+    starPowerMax: 0.96,
+    solutionHint: { place: v(78, 45), yawDeg: 274, contactT: 0.5, aimDeg: 274, power: 0.95 },
   }),
   makeDrill({
     id: "d15-final-boss",
@@ -282,7 +282,7 @@ export function scoreDrill(shotsUsed: number, maxPowerUsed: number, drill: Drill
 export function startDrillMatch(
   drill: DrillDef,
   reducedMotion: boolean,
-  customMods: Mods = EMPTY_MODS,
+  p1Level: PenLevel = COMMON_GROUND_LEVEL,
 ): MatchState {
   const rules: HouseRules = {
     ...DEFAULT_RULES,
@@ -292,13 +292,20 @@ export function startDrillMatch(
     ...drill.rules,
   };
   const m = startMatch(
-    { spec: penById(drill.p1Pen), mods: { ...customMods }, name: "You", human: true },
-    { spec: penById(drill.p2Pen), mods: { ...EMPTY_MODS }, name: `Target (${drill.title})`, human: false },
+    { spec: penById(drill.p1Pen), level: p1Level, archetype: "neutral", name: "You", human: true },
+    {
+      spec: penById(drill.p2Pen),
+      level: COMMON_GROUND_LEVEL,
+      archetype: "neutral",
+      name: `Target (${drill.title})`,
+      human: false,
+    },
     rules,
     reducedMotion,
     false,
     false,
     drill.arenaId,
+    true,
   );
   m.singleKo = true;
   m.keepTurnOnMiss = true;
