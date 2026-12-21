@@ -5,7 +5,14 @@
 - **Signed iOS `.ipa` for Apple App Store:** **NOT compiled or signed locally** because this workstation runs Windows (no macOS Xcode toolchain, provisioning profiles, or Apple Developer Program signing certificates).
 - **Automated macOS Pipeline:** `codemagic.yaml` runs `verify-web` on `main` and `ios-appstore-release` on `v*` tags on `mac_mini_m2`. It scaffolds/syncs Capacitor 7 iOS (`@capacitor/core`, `@capacitor/cli`, `@capacitor/ios`, `@capacitor/haptics`, `@capacitor/status-bar`), dynamically matches the `1024x1024` slot in `Contents.json` (and rejects alpha channels), registers `PrivacyInfo.xcprivacy` inside `project.pbxproj` (`ResourcesBuildPhase`), sets `TARGETED_DEVICE_FAMILY = 1` (iPhone), `MARKETING_VERSION = 1.0.0`, and `ITSAppUsesNonExemptEncryption = false`, archives the signed `.ipa`, and verifies `PrivacyInfo.xcprivacy` is inside the `.ipa` with `unzip -l`.
 
-## Steps to Produce & Submit the Signed `.ipa`
+## Live Account State (Verified)
+- **Apple Team ID:** `U43RF68J4D`
+- **Bundle ID Registered:** `com.lastbench.penfight` (ID `LZNU9VLSMQ`, platform `IOS`)
+- **GitHub Actions Secrets Configured (`nerdyaiwizard/last-bench`):** `APPLE_TEAM_ID`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY`
+- **CI/Release Runners Ready:**
+  - **GitHub Actions (Primary — free on public repo):** `.github/workflows/ios-appstore.yml` (`macos-15`) runs web tests/build, Capacitor 7 sync, opaque icon + `PrivacyInfo.xcprivacy` `pbxproj` linkage, unsigned iOS Simulator compile, signed `.ipa` archive/export (`-allowProvisioningUpdates`), IPA verification, artifact upload, and TestFlight upload via `iTMSTransporter` / `altool`.
+  - **Codemagic (Secondary):** `codemagic.yaml` updated to use `app_store_connect: Codemagic Vedic Kundli`.
+- **One Manual Apple Portal Step Required:** Apple's ASC REST API v1 does not permit creating brand-new app records programmatically. In **App Store Connect → Apps → `+` New App**, create **Last Bench: Pen Fight** selecting Bundle ID **`com.lastbench.penfight`**, SKU `last-bench-ios-v1`, Primary Language `English (U.S.)` before TestFlight upload will succeed.
 1. **Host Privacy & Support Pages (Required HTTPS URLs)**
    - Deploy `dist/` (e.g., Vercel / Cloudflare Pages) so `https://<your-domain>/privacy.html` and `https://<your-domain>/support.html` return HTTP `200`.
 2. **Capture App Store Screenshots (1290×2796 iPhone 6.7"/6.9")**

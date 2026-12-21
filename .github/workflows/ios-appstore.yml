@@ -1,0 +1,184 @@
+name: ios-appstore
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "iOS build number (digits only; defaults to GitHub run_number)"
+        required: false
+        type: string
+      upload_testflight:
+        description: "Archive signed IPA and upload to App Store Connect / TestFlight"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies, test & build web bundle
+        run: |
+          npm ci
+          npm test
+          npx tsc --noEmit
+          npm run build
+
+      - name: Scaffold & sync Capacitor 7 iOS wrapper
+        run: |
+          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7 @capacitor/haptics@7 @capacitor/status-bar@7
+          if [ ! -d "ios" ]; then npx cap add ios; fi
+          npx cap sync ios
+          cp ios-meta/PrivacyInfo.xcprivacy ios/App/App/PrivacyInfo.xcprivacy
+          node -e '
+            const fs = require("fs");
+            const dir = "ios/App/App/Assets.xcassets/AppIcon.appiconset";
+            const meta = JSON.parse(fs.readFileSync(dir + "/Contents.json", "utf8"));
+            const slot = meta.images.find((i) => i.size === "1024x1024" || i.idiom === "ios-marketing");
+            if (!slot || !slot.filename) throw new Error("Missing 1024x1024 AppIcon slot in Contents.json");
+            const png = fs.readFileSync("ios-meta/AppIcon-1024.png");
+            const colorType = png[25];
+            if (colorType === 4 || colorType === 6) throw new Error("AppIcon-1024.png contains an alpha channel");
+            fs.copyFileSync("ios-meta/AppIcon-1024.png", dir + "/" + slot.filename);
+            console.log("Installed opaque 1024x1024 icon at " + slot.filename);
+          '
+          BUILD_NUM="${{ inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then BUILD_NUM="${{ github.run_number }}"; fi
+          BUILD_NUM="$BUILD_NUM" ruby -e '
+            require "xcodeproj"
+            proj = Xcodeproj::Project.open("ios/App/App.xcodeproj")
+            target = proj.targets.find { |t| t.name == "App" } || raise("App target not found")
+            app_group = proj.main_group.find_subpath("App", true)
+            existing = app_group.files.find { |f| f.path == "PrivacyInfo.xcprivacy" }
+            ref = existing || app_group.new_file("PrivacyInfo.xcprivacy")
+            unless target.resources_build_phase.files_references.include?(ref)
+              target.resources_build_phase.add_file_reference(ref)
+            end
+            target.build_configurations.each do |cfg|
+              cfg.build_settings["TARGETED_DEVICE_FAMILY"] = "1"
+              cfg.build_settings["MARKETING_VERSION"] = "1.0.0"
+              cfg.build_settings["CURRENT_PROJECT_VERSION"] = ENV["BUILD_NUM"]
+            end
+            proj.save
+          '
+          /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" ios/App/App/Info.plist 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" ios/App/App/Info.plist
+          grep -q "PrivacyInfo.xcprivacy" ios/App/App.xcodeproj/project.pbxproj
+
+      - name: Verify iOS Simulator Release Compile (Unsigned)
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Write App Store Connect API key
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight) }}
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/private_keys" "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          chmod 600 "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+
+      - name: Archive & Export Signed App Store IPA
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight) }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/LastBench.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            clean archive
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$RUNNER_TEMP/LastBench.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+
+          IPA_PATH="$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)"
+          test -n "$IPA_PATH"
+          unzip -l "$IPA_PATH" | grep -q "PrivacyInfo.xcprivacy"
+          echo "Verified PrivacyInfo.xcprivacy inside $IPA_PATH"
+          echo "IPA_PATH=$IPA_PATH" >> "$GITHUB_ENV"
+
+      - name: Upload IPA Artifact
+        if: ${{ env.IPA_PATH != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: last-bench-ios-ipa
+          path: ${{ env.IPA_PATH }}
+          retention-days: 14
+
+      - name: Upload Signed IPA to TestFlight
+        if: ${{ env.IPA_PATH != '' }}
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set +e
+          xcrun iTMSTransporter -m upload -assetFile "$IPA_PATH" -apiKey "$APP_STORE_CONNECT_KEY_ID" -apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            echo "iTMSTransporter exited $STATUS; retrying with xcrun altool --upload-package"
+            xcrun altool --upload-package "$IPA_PATH" --type ios --apiKey "$APP_STORE_CONNECT_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+          fi
+
+      - name: Clean temporary API key files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/private_keys" "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/export" "$RUNNER_TEMP/LastBench.xcarchive"
