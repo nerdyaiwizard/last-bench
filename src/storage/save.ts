@@ -365,6 +365,19 @@ export function migrateV1(raw: unknown): SaveV2 {
   };
 }
 
+/** Roll Colosseum seasonal rating forward if the app stays open across a 28-day boundary. */
+export function syncSeasonRollover(save: SaveV2, now = new Date()): boolean {
+  const curSeason = seasonIdForDate(now);
+  if (save.seasonId === curSeason) return false;
+  save.colosseumRating = softResetColosseumRating(save.colosseumRating ?? 0);
+  if (save.colosseumRating > (save.bestColosseumRating ?? 0)) {
+    save.bestColosseumRating = save.colosseumRating;
+  }
+  save.seasonId = curSeason;
+  saveState(save);
+  return true;
+}
+
 export function loadSave(): SaveV2 {
   try {
     const rawV2 = localStorage.getItem(SAVE_KEY_V2);

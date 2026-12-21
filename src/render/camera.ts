@@ -41,8 +41,8 @@ export function layoutCam(
   let cy: number;
   if (portraitLike) {
     const padX = Math.max(16, w * 0.06);
-    const padTop = Math.max(92, h * 0.12);
-    const padBot = Math.max(128, h * 0.17);
+    const padTop = Math.max(158, h * 0.185);
+    const padBot = Math.max(132, h * 0.155);
     s = Math.max(1, Math.min((w - padX * 2) / deskD, (h - padTop - padBot) / deskW));
     cx = w / 2;
     cy = padTop + (h - padTop - padBot) / 2;

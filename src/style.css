@@ -23,8 +23,10 @@ body,
   background: #0c1612;
   color: var(--chalk);
   overflow: hidden;
+  overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #stage {
@@ -756,6 +758,41 @@ button:disabled {
 @media (max-width: 560px) {
   .pvp-tabs {
     grid-template-columns: 1fr;
+  }
+
+  .hud-actions {
+    gap: 4px;
+  }
+
+  .hud-actions button {
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+
+  .hud-top {
+    margin-top: 34px;
+    max-width: 100%;
+    gap: 3px;
+  }
+
+  .hud-score {
+    font-size: 12.5px;
+    gap: 5px;
+  }
+
+  .hud-phase {
+    font-size: 11.5px;
+  }
+
+  .hud-telemetry {
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hud-power-label {
+    font-size: 10px;
   }
 }
 

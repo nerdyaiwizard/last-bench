@@ -301,6 +301,18 @@ export class BenchAudio {
 export function haptic(ms: number, heavy = false, enabled = true): void {
   if (!enabled) return;
   try {
+    const capHaptics = (
+      globalThis as {
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          Plugins?: { Haptics?: { impact?: (opts: { style: string }) => Promise<void> | void } };
+        };
+      }
+    ).Capacitor;
+    if (capHaptics?.isNativePlatform?.() && capHaptics.Plugins?.Haptics?.impact) {
+      void capHaptics.Plugins.Haptics.impact({ style: heavy ? "HEAVY" : "LIGHT" });
+      return;
+    }
     void navigator.vibrate?.(heavy ? [ms, 30, ms] : ms);
   } catch {
     /* ignore */

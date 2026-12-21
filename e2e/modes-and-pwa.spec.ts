@@ -163,7 +163,9 @@ test.describe("v3 modes (Story, Bench Road, Lucky Box), drills, share hashes, an
   test("Daily 1-day freeze grace badge, Colosseum CR separation, and honest mastery label render cleanly", async ({ page }) => {
     const tracker = trackErrors(page);
     await page.addInitScript(() => {
-      const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+      const now = new Date();
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+      const twoDaysAgo = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       localStorage.setItem(
         "last-bench-geometry-box-v2",
         JSON.stringify({
@@ -212,6 +214,47 @@ test.describe("v3 modes (Story, Bench Road, Lucky Box), drills, share hashes, an
     await page.getByRole("button", { name: "Vs last bench" }).click();
     await expect(page.getByRole("button", { name: /Hero Fountain/i })).toBeDisabled();
     await expect(page.locator(".mastery-box")).toContainText("045 Classic");
+    tracker.assertClean();
+  });
+
+  test("v1.0 launch UI has zero Milestone 2 stubs and serves privacy.html + support.html cleanly", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.goto("/");
+    await expect(page.locator("#overlay")).not.toContainText(/Milestone 2/i);
+    await expect(page.getByText("Battleground Practice")).toBeVisible();
+    await page.getByRole("button", { name: "Bench Road & Milestones" }).click();
+    await expect(page.locator("#overlay")).not.toContainText(/Milestone 2/i);
+
+    const privRes = await page.goto("/privacy.html");
+    expect(privRes?.status()).toBe(200);
+    await expect(page.getByRole("heading", { name: "Privacy Policy" })).toBeVisible();
+    await expect(page.getByText(/Data Not Collected/i)).toBeVisible();
+
+    const supRes = await page.goto("/support.html");
+    expect(supRes?.status()).toBe(200);
+    await expect(page.getByRole("heading", { name: "Help & Support" })).toBeVisible();
+    tracker.assertClean();
+  });
+
+  test("daily freeze grace uses local calendar date (not UTC) across timezone offsets", async ({ page }) => {
+    const tracker = trackErrors(page);
+    await page.addInitScript(() => {
+      const now = new Date();
+      const twoDays = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+      const localIso = `${twoDays.getFullYear()}-${String(twoDays.getMonth() + 1).padStart(2, "0")}-${String(twoDays.getDate()).padStart(2, "0")}`;
+      localStorage.setItem(
+        "last-bench-geometry-box-v2",
+        JSON.stringify({
+          version: 2,
+          owned: ["stick10", "hex", "045"],
+          equipped: "045",
+          trophies: 260,
+          daily: { lastDate: localIso, streak: 4, bestStreak: 4, freezeCharges: 1, freezeProgress: 0 },
+        }),
+      );
+    });
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: /Daily Drill/i })).toContainText("Grace · 4d ❄");
     tracker.assertClean();
   });
 });

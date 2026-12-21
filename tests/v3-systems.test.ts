@@ -17,6 +17,7 @@ import {
   softResetColosseum,
   softResetColosseumRating,
 } from "../src/modes/benchRoad.ts";
+import { todayIsoDate } from "../src/modes/daily.ts";
 import { isStoryChapterUnlocked, STORY_CHAPTERS } from "../src/modes/story.ts";
 import {
   kineticEnergyOf,
@@ -55,6 +56,7 @@ import {
   effectiveDailyStreak,
   formatTrophyChange,
   formatTrophyMilestones,
+  syncSeasonRollover,
   levelForPen,
   migrateV1,
   recordDailyClear,
@@ -386,6 +388,19 @@ describe("Anti-AFK Active Time, Story Mode, Bench Road & PvP Protocol", () => {
     expect(seasonIdForDate(new Date("2026-01-01T00:00:00Z"))).not.toBe(
       seasonIdForDate(new Date("2026-02-05T00:00:00Z")),
     );
+
+    // Local-calendar date helper avoids UTC rollover drift in non-UTC timezones
+    const dLocal = new Date(2026, 11, 21, 0, 5, 0);
+    expect(todayIsoDate(dLocal)).toBe("2026-12-21");
+
+    // Mid-session foreground season rollover soft-resets Colosseum Rating while keeping permanent road capped
+    const liveSave = defaultSave(false);
+    liveSave.trophies = COLOSSEUM_THRESHOLD;
+    liveSave.colosseumRating = 300;
+    liveSave.seasonId = "S0";
+    expect(syncSeasonRollover(liveSave, new Date("2026-02-05T00:00:00Z"))).toBe(true);
+    expect(liveSave.colosseumRating).toBe(150);
+    expect(syncSeasonRollover(liveSave, new Date("2026-02-05T00:00:00Z"))).toBe(false);
 
     // Season rollover keeps permanent Trophy Road pinned at 1000 while soft-resetting Colosseum Rating
     const rolled = migrateV1({ version: 2, seasonId: "S0", trophies: 1450 });

@@ -72,6 +72,7 @@ import {
   recordTrophyResult,
   saveState,
   setPenArchetype,
+  syncSeasonRollover,
   type SaveV2,
 } from "../storage/save.ts";
 import { clearHud, renderHud } from "../ui/hud.ts";
@@ -380,7 +381,11 @@ export class Game {
     };
     window.addEventListener("blur", clearInputs, sig);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) clearInputs();
+      if (document.hidden) {
+        clearInputs();
+      } else if (syncSeasonRollover(this.box) && this.screen === "menu") {
+        this.renderMainMenu();
+      }
       this.last = performance.now();
     }, sig);
 
@@ -418,6 +423,7 @@ export class Game {
   }
 
   private renderMainMenu(): void {
+    syncSeasonRollover(this.box);
     renderMenu(
       this.overlay,
       this.box,

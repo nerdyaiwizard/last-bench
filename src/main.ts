@@ -8,7 +8,11 @@ const hudActions = document.querySelector<HTMLElement>("#hud-actions")!;
 const hud = document.querySelector<HTMLElement>("#hud")!;
 new Game(canvas, overlay, touch, hudActions, hud);
 
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
+const isNativeCapacitor = Boolean(
+  (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
+);
+
+if (import.meta.env.PROD && !isNativeCapacitor && "serviceWorker" in navigator) {
   const regSw = () => {
     void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {
       /* ignore service worker registration errors */

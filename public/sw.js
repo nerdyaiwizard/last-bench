@@ -29,7 +29,7 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-const MUTABLE_PATHS = new Set(["/index.html", "/manifest.webmanifest", "/favicon.svg"]);
+const MUTABLE_PATHS = new Set(["/index.html", "/manifest.webmanifest", "/favicon.svg", "/privacy.html", "/support.html"]);
 
 function isCacheable(res) {
   return Boolean(res && res.status === 200 && res.type === "basic");

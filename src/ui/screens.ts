@@ -166,10 +166,10 @@ export function renderMenu(
           <span>Best: Wave ${box.gauntletBest}</span>
         </button>
       </div>
-      <section class="pvp-card" aria-label="Online Battleground preview">
+      <section class="pvp-card" aria-label="Battleground Practice">
         <div class="pvp-head">
-          <strong>Online Battleground</strong>
-          <span class="pen-badge">Milestone 2 Server</span>
+          <strong>Battleground Practice</strong>
+          <span class="pen-badge">Local Bot Duels</span>
         </div>
         <div class="pvp-tabs" role="group" aria-label="Battleground queue">
           <button type="button" class="${queue === "ladder" ? "on" : ""}" data-queue="ladder">Ladder (Real Pen)</button>
@@ -244,7 +244,7 @@ export function renderBenchRoad(
       <div class="road-list">${arenaRows}</div>
       <h3>Trophy Road Milestones</h3>
       <div class="road-list">${milestoneRows}</div>
-      <p class="hint">Local Practice · Global Colosseum leaderboard arrives with Milestone 2 WebSocket server.</p>
+      <p class="hint">28-day Colosseum season runs locally on this device.</p>
     </div>`;
 
   overlay.querySelector("[data-back]")!.addEventListener("click", onBack);
